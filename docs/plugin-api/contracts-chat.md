@@ -163,11 +163,12 @@ export interface ChatRecord {
     extractions?: ExtractionRunUsage[];
     settings?: ChatSettings;
     sideChats?: SideChatThread[];
+    liveTranscript?: LiveTranscriptEntry[];
     version?: number;
 }
 ```
 
-**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [LiveTranscriptEntry](contracts-live.md#livetranscriptentry), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -183,6 +184,7 @@ export interface ChatRecord {
 - [extractions](#chatrecord-extractions)
 - [settings](#chatrecord-settings)
 - [sideChats](#chatrecord-sidechats)
+- [liveTranscript](#chatrecord-livetranscript)
 - [version](#chatrecord-version)
 
 ### ChatRecord id
@@ -277,6 +279,14 @@ all threads; already-recorded teacher history is never rewritten.
 sideChats?: SideChatThread[];
 ```
 
+### ChatRecord liveTranscript
+
+Durable Live Voice spoken transcript, appended across voice reconnects.
+
+```ts
+liveTranscript?: LiveTranscriptEntry[];
+```
+
 ### ChatRecord version
 
 Schema version. Absence denotes version 1; writes stamp the current
@@ -304,8 +314,11 @@ export interface ChatSettings {
         id: string;
     };
     thinkingLevel?: ThinkingLevel;
+    codexSpeed?: CodexSpeed;
 }
 ```
+
+**Related types:** [CodexSpeed](codex-speed.md#codexspeed).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -313,6 +326,7 @@ export interface ChatSettings {
 - [model.provider](#chatsettings-modelprovider)
 - [model.id](#chatsettings-modelid)
 - [thinkingLevel](#chatsettings-thinkinglevel)
+- [codexSpeed](#chatsettings-codexspeed)
 
 ### ChatSettings model
 
@@ -344,6 +358,14 @@ pi thinking level — must be in the chosen model's supported list
 
 ```ts
 thinkingLevel?: ThinkingLevel;
+```
+
+### ChatSettings codexSpeed
+
+Accelerated ChatGPT speed for foreground lesson turns; omitted is Standard.
+
+```ts
+codexSpeed?: CodexSpeed;
 ```
 
 ## ChatSummary

@@ -23,9 +23,11 @@ The SDK is **type-only**. Call the contexts supplied by LearnHarness, not runtim
 
 ## Modules
 
+- [codex-speed](codex-speed.md)
 - [contracts-chat](contracts-chat.md)
 - [contracts-graph](contracts-graph.md)
 - [contracts-jobs](contracts-jobs.md)
+- [contracts-live](contracts-live.md)
 - [contracts-models](contracts-models.md)
 - [contracts-plan](contracts-plan.md)
 - [events](events.md)
@@ -194,6 +196,7 @@ The SDK is **type-only**. Call the contexts supplied by LearnHarness, not runtim
 
 These are reachable through public data, event, inheritance or helper-type relationships. Types not re-exported from the SDK root cannot be imported by name from that root; access them through public types rather than private app imports.
 
+- [CodexSpeed](codex-speed.md#codexspeed) — `codex-speed`
 - [CallUsage](contracts-chat.md#callusage) — `contracts-chat`
 - [ChatKind](contracts-chat.md#chatkind) — `contracts-chat`
 - [ChatSettings](contracts-chat.md#chatsettings) — `contracts-chat`
@@ -210,6 +213,7 @@ These are reachable through public data, event, inheritance or helper-type relat
 - [GraphEdge](contracts-graph.md#graphedge) — `contracts-graph`
 - [ProvenancePoint](contracts-graph.md#provenancepoint) — `contracts-graph`
 - [JobUsage](contracts-jobs.md#jobusage) — `contracts-jobs`
+- [LiveTranscriptEntry](contracts-live.md#livetranscriptentry) — `contracts-live`
 - [CatalogDefaults](contracts-models.md#catalogdefaults) — `contracts-models`
 - [CatalogProvider](contracts-models.md#catalogprovider) — `contracts-models`
 - [ModelCatalogEntry](contracts-models.md#modelcatalogentry) — `contracts-models`
@@ -256,4 +260,4 @@ These are reachable through public data, event, inheritance or helper-type relat
 
 Standard JavaScript/DOM types (`Promise`, `AbortSignal`, `File`, `HTMLElement`, and utility types) use their standard contracts. Pi model/messages/tools and TypeBox schemas use the exact peer versions declared by the bundled SDK's `package.json`. Supply those peers when typechecking; they are development types, not permission to import private LearnHarness runtime modules.
 
-Coverage: **140 public types**, **57 supporting declarations**, **894 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.
+Coverage: **140 public types**, **59 supporting declarations**, **903 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.
