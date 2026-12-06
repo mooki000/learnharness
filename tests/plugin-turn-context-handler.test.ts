@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createProvider, createFauxCore, fauxAssistantMessage, fauxText, type Context, type StreamFunction } from "@earendil-works/pi-ai";
+import type { LhMessage } from "../src/core/native-messages.ts";
+import type { TurnContextInput } from "../src/server/plugin-turn-context.ts";
+
+// FORK: the per-message plugin background through the real turn handler. The model is the
+// SDK's in-process faux. The store and runtime modules below are imported dynamically
+// because they read LH_DATA_DIR when first loaded: it must point at the temp folder first.
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lh-turn-context-"));
+const originalEnv = process.env, originalFetch = globalThis.fetch;
+process.env = { PATH: originalEnv.PATH, HOME: directory, NODE_ENV: "test", NODE_TEST_CONTEXT: originalEnv.NODE_TEST_CONTEXT, LH_DATA_DIR: directory, LH_AUTH_FILE: path.join(directory, "auth.json") };
+fs.writeFileSync(process.env.LH_AUTH_FILE!, "{}");
+globalThis.fetch = async () => { throw new Error("CLOSED: unexpected network request"); };
+const { piModels } = await import("../src/agent/models.ts");
+const { writeSettings } = await import("../src/store/settings.ts");
+const { handleChatInput } = await import("../src/server/chat-handler.ts");
+const { chatStore } = await import("../src/store/chats.ts");
+const { createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
+const { runningTurn } = await import("../src/server/turn-runs.ts");
+
+const provider = "turn-context-fixture";
+const faux = createFauxCore({});
+const entry = { ...faux.getModel(), provider, id: "chat-model" };
+const sent: Context[] = [];
+const stream: StreamFunction = (model, context, options) => { sent.push(context); return faux.streamSimple(model, context, options); };
+piModels().setProvider(createProvider({ id: provider, models: [entry], auth: { apiKey: { name: "fixture", resolve: async () => ({ auth: {} }) } }, api: { stream, streamSimple: stream } }));
+writeSettings({ version: 1, graph: { enabled: false }, models: { strong: { model: { provider, id: "chat-model" } } } });
+after(() => { piModels().deleteProvider(provider); process.env = originalEnv; globalThis.fetch = originalFetch; fs.rmSync(directory, { recursive: true, force: true }); });
+
+const openQuiz = {
+	id: "a_quiz", role: "assistant", api: entry.api, provider, model: entry.id, timestamp: 1, stopReason: "toolUse",
+	usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+	content: [{ type: "toolCall", id: "call-quiz", name: "quiz", arguments: { question: "q", options: [{ label: "a" }], correctAnswer: "a", explanation: "" } }],
+} as unknown as LhMessage;
+
+/** One typed learner message through the handler; returns what was stored and what the model was sent. */
+async function turn(text: string, gather: (query: TurnContextInput) => Promise<string | undefined>, before: LhMessage[] = []) {
+	const chat = chatStore.createChat("Synthetic turn-context test");
+	chatStore.saveSettings(chat.id, { model: { provider, id: "chat-model" } });
+	if (before.length) chatStore.saveMessages(chat.id, before);
+	faux.setResponses([fauxAssistantMessage([fauxText("done")])]);
+	sent.length = 0;
+	const response = await handleChatInput(chat.id, { type: "text", text }, options => createTeacherAgent(undefined, { ...options, tools: {} }), undefined, query => gather({ ...query, chatId: chat.id }));
+	assert.equal(response.status, 200, await response.clone().text());
+	const handle = runningTurn(chat.id);
+	if (handle) await new Response(handle.subscribe()).text();
+	const stored = chatStore.getChat(chat.id)!.messages.find(message => message.role === "user" && message.content === text)!;
+	const wire = sent[0]!.messages.filter(message => message.role === "user").at(-1)!;
+	return { chat, stored, wireText: JSON.stringify(wire.content) };
+}
+
+test("a normal learner message stores the gathered background and the model receives it with the message", async () => {
+	const queries: TurnContextInput[] = [];
+	const { stored, wireText } = await turn("Why was that wrong?", async query => { queries.push(query); return "[Background] confuses で and に"; });
+	assert.equal(stored.lhContext, "[Background] confuses で and に");
+	assert.equal(stored.content, "Why was that wrong?");
+	assert.match(wireText, /Why was that wrong\?.*\[Background\] confuses で and に/);
+	assert.deepEqual(queries.map(query => [query.agent, query.text]), [["prober", "Why was that wrong?"]]);
+});
+
+test("a question that opens while the background is being gathered keeps it off the message", async () => {
+	const { stored, wireText } = await turn("wait, what does that word mean?", async query => {
+		// Another writer poses a question during the await: the handler's first look is stale.
+		chatStore.saveMessages(query.chatId, [...chatStore.getChat(query.chatId)!.messages, openQuiz]);
+		return "[Background] must not ride an interruption";
+	});
+	assert.equal(stored.lhContext, undefined);
+	assert.doesNotMatch(wireText, /must not ride/);
+});
+
+test("with a question already open nothing is gathered at all, and a failing gatherer never blocks the message", async () => {
+	let asked = 0;
+	const open = await turn("hang on", async () => { asked++; return "never used"; }, [openQuiz]);
+	assert.equal(asked, 0);
+	assert.equal(open.stored.lhContext, undefined);
+
+	const failed = await turn("Why was that wrong?", async () => { throw new Error("memory is down"); });
+	assert.equal(failed.stored.lhContext, undefined);
+	assert.equal(failed.stored.content, "Why was that wrong?");
+});

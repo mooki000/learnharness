@@ -235,9 +235,12 @@ export function newUserMessage(text: string, images?: readonly ImageContent[]): 
 	};
 }
 
-/** FORK: store plugin background on the learner message among an input's appends. */
-export function withTurnContext(appends: LhMessage[], context: string | undefined): LhMessage[] {
-	if (!context) return appends;
+/** FORK: store plugin background on the learner message among an input's appends.
+ * Decided on the record the turn is admitted with, not on an earlier snapshot: a question
+ * can open while the background is being gathered, and a message sent into an open
+ * question must not carry it. */
+export function withTurnContext(appends: LhMessage[], context: string | undefined, admitted: readonly LhMessage[]): LhMessage[] {
+	if (!context || hasUnresolvedQuestion(admitted)) return appends;
 	let at = appends.length - 1;
 	while (at >= 0 && appends[at]!.role !== "user") at--;
 	return at < 0 ? appends : appends.map((message, i) => (i === at ? { ...message, lhContext: context } : message));

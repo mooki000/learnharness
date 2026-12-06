@@ -34,7 +34,7 @@ import { collectToolCallIds } from "./pi/call-ids.ts";
 import { providerEventNote } from "../agent/provider-events.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { getPluginAgentContributions, getPluginHost } from "./plugins.ts";
-import { gatherTurnContext } from "./plugin-turn-context.ts";
+import { gatherTurnContext, type TurnContextInput } from "./plugin-turn-context.ts";
 import { preparePluginQuestionSubmission, reconcilePluginQuestionCompatibility, type QuestionTypeResolver } from "./plugin-questions.ts";
 import { searchAvailable, searchProvider } from "./search.ts";
 import { prepareSubmissionImages, prepareSubmissionImageChannels, prepareProblemSubmissionImageChannels, submissionImagePolicyKey } from "./submission-images.ts";
@@ -234,6 +234,11 @@ export async function handleChatInput(
 	input: TurnInput,
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
+	// FORK: where plugin background for a learner message comes from. Tests inject it;
+	// a caller-built agent gets none, like every other plugin contribution.
+	gatherContext: ((query: TurnContextInput) => Promise<string | undefined>) | undefined = buildAgent
+		? undefined
+		: async (query) => gatherTurnContext(await getPluginHost(), query),
 ): Promise<Response> {
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
@@ -455,11 +460,13 @@ export async function handleChatInput(
 	}
 	// FORK: plugin background for a normal learner message (plugin-turn-context.ts),
 	// never while a question is waiting for its answer. Awaited here, before the
-	// admission seam below, where no await may intervene.
+	// admission seam below, where no await may intervene. This check only saves a
+	// pointless request: a question can still open during the await, so the admitted
+	// record decides again where the note is attached (withTurnContext).
 	let turnContext: string | undefined;
-	if (!buildAgent && input.type === "text" && !hasUnresolvedQuestion(record.messages)) {
+	if (gatherContext && input.type === "text" && !hasUnresolvedQuestion(record.messages)) {
 		try {
-			turnContext = await gatherTurnContext(await getPluginHost(), {
+			turnContext = await gatherContext({
 				chatId, text: input.text,
 				agent: record.kind === "practice" ? "practice" : hasProbeDone(record.messages) ? "teacher" : "prober",
 			});
@@ -557,7 +564,7 @@ export async function handleChatInput(
 			} else appends = submission.finish({ id: chatId, kind: record.kind, messages: record.messages });
 		} else appends = input.type === "steers"
 			? input.steers.filter((s) => !steerDelivered(record.messages, s.id))
-			: withTurnContext(inputAppends(record, input), turnContext);
+			: withTurnContext(inputAppends(record, input), turnContext, record.messages);
 	} catch (err) {
 		if (err instanceof ChatInputError) {
 			return Response.json({ error: err.message }, { status: 400 });

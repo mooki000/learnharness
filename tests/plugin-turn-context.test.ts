@@ -60,10 +60,10 @@ test("a slow plugin is not waited for, an empty message asks nobody, and long ba
 test("stored background reaches the model as one more block of its message and nothing else changes", () => {
 	const first = newUserMessage("Why was that wrong?");
 	const plain = newUserMessage("thanks");
-	const [stored] = withTurnContext([first], "[Background]\nThe learner confuses で and に.");
+	const [stored] = withTurnContext([first], "[Background]\nThe learner confuses で and に.", []);
 	assert.equal(stored!.content, first.content, "the learner's own words are untouched in the record");
 	assert.equal(stored!.lhContext, "[Background]\nThe learner confuses で and に.");
-	assert.equal(withTurnContext([first], undefined)[0], first);
+	assert.equal(withTurnContext([first], undefined, [])[0], first);
 
 	const wire = toLlmMessages([stored, plain] as unknown as AgentMessage[]);
 	assert.deepEqual(wire.map(message => message.role), ["user", "user"]);
@@ -75,8 +75,20 @@ test("stored background reaches the model as one more block of its message and n
 test("background goes on the learner's message, not on the pieces around it", () => {
 	const marker: LhMessage = { id: "m1", role: "custom", customType: "problem-dismissed", content: "", display: true, details: null, timestamp: 1 };
 	const message = newUserMessage("next topic please");
-	const out = withTurnContext([marker, message], "note");
+	const out = withTurnContext([marker, message], "note", []);
 	assert.equal(out[0], marker);
 	assert.equal(out[1]!.lhContext, "note");
-	assert.deepEqual(withTurnContext([marker], "note"), [marker]);
+	assert.deepEqual(withTurnContext([marker], "note", []), [marker]);
+});
+
+test("a message sent into an open question carries no background, whatever was gathered for it", () => {
+	const quiz = {
+		id: "a1", role: "assistant", api: "faux", provider: "faux", model: "faux", timestamp: 1, stopReason: "toolUse",
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		content: [{ type: "toolCall", id: "call-1", name: "quiz", arguments: { question: "q", options: [{ label: "a" }], correctAnswer: "a", explanation: "" } }],
+	} as unknown as LhMessage;
+	const message = newUserMessage("wait, what does that word mean?");
+	assert.equal(withTurnContext([message], "note", [quiz])[0], message);
+	const answered = { id: "r1", role: "toolResult", toolCallId: "call-1", toolName: "quiz", isError: false, timestamp: 2, content: [{ type: "text", text: "answered" }], details: { answers: [{ label: "a", index: 0 }] } } as unknown as LhMessage;
+	assert.equal(withTurnContext([message], "note", [quiz, answered])[0]!.lhContext, "note");
 });
