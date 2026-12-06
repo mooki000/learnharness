@@ -17,7 +17,7 @@
 import type { PluginAgentKind, PluginInfo } from "../core/plugins.ts";
 
 export const TURN_CONTEXT_OPERATION = "turnContext";
-const TURN_CONTEXT_TIMEOUT_MS = 3000;
+const TURN_CONTEXT_TIMEOUT_MS = 5000;
 const TURN_CONTEXT_MAX_CHARS = 4000;
 
 export interface TurnContextInput {
