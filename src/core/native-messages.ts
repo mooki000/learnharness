@@ -110,6 +110,10 @@ export type LhMessage = (UserMessage | AssistantMessage | ToolResultMessage | Lh
 	lhQuestions?: PluginQuestionOccurrenceMap;
 	/** Exact binding for genuine plugin-question results (details stays public envelope). */
 	lhQuestionOccurrence?: PluginQuestionOccurrence;
+	/** FORK: plugin background gathered for this learner message when it was sent
+	 * (server/plugin-turn-context.ts). App-only in the record and never shown to the
+	 * learner; the wire seam appends it to the message for the model. */
+	lhContext?: string;
 };
 
 /** Latest response only: never borrow an older process/model's window when
@@ -229,6 +233,14 @@ export function newUserMessage(text: string, images?: readonly ImageContent[]): 
 		content: nativeInlineImageContent(text, images),
 		timestamp: Date.now(),
 	};
+}
+
+/** FORK: store plugin background on the learner message among an input's appends. */
+export function withTurnContext(appends: LhMessage[], context: string | undefined): LhMessage[] {
+	if (!context) return appends;
+	let at = appends.length - 1;
+	while (at >= 0 && appends[at]!.role !== "user") at--;
+	return at < 0 ? appends : appends.map((message, i) => (i === at ? { ...message, lhContext: context } : message));
 }
 
 /** A steered user message (mid-turn composer steering, owner 2026-10-03):
@@ -632,6 +644,13 @@ function expandUserCitations(message: UserMessage): UserMessage {
 	return { ...message, content: message.content.map((block) => (block.type === "text" ? { ...block, text: expandCitationsForModel(block.text) } : block)) };
 }
 
+/** FORK: plugin background rides its learner message as one more text block. */
+function withModelContext(message: UserMessage, context: string | undefined): UserMessage {
+	if (!context) return message;
+	const content = typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
+	return { ...message, content: [...content, { type: "text", text: context }] };
+}
+
 /**
  * AgentMessage[] → the provider wire (the agent's convertToLlm — required
  * by pi-agent-core's loop config, the ONE place model-facing decisions
@@ -714,10 +733,10 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 			continue;
 		}
 		// Strip app-only id/CLI context metadata: the wire carries the native shape only.
-		const { id: _id, cliContextWindow: _cliContextWindow, lhQuestions: _lhQuestions, lhQuestionOccurrence: _lhQuestionOccurrence, ...native } = m as LhMessage;
+		const { id: _id, cliContextWindow: _cliContextWindow, lhQuestions: _lhQuestions, lhQuestionOccurrence: _lhQuestionOccurrence, lhContext, ...native } = m as LhMessage;
 		// Learner citations are links in the record; the wire carries them
 		// expanded (core/citations.ts) — the one model-facing rewrite.
-		out.push(role === "user" ? expandUserCitations(native as UserMessage) : (native as Message));
+		out.push(role === "user" ? withModelContext(expandUserCitations(native as UserMessage), lhContext) : (native as Message));
 		// Repair unanswered calls from completed generations, not calls in
 		// failed generations. Pi filters error/aborted assistants itself;
 		// adding results for their unexecuted calls would leave orphans.
