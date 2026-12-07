@@ -78,3 +78,14 @@ export {
 	type LiveSessionDeps,
 	type LiveSessionManager,
 } from "./live/session-manager.ts";
+// FORK: one spoken answer, written down.
+export {
+	handleUtteranceStartRequest,
+	handleUtteranceStateRequest,
+	handleUtteranceStopRequest,
+	createUtteranceManager,
+	UtteranceError,
+	type UtteranceDeps,
+	type UtteranceManager,
+	type UtteranceState,
+} from "./live/utterance.ts";
