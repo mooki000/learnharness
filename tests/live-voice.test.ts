@@ -467,7 +467,12 @@ test("a delegated turn that the chat POST only acknowledges is followed to its e
 		delegation_item_id: "del_1",
 		content: [{ type: "input_text", text: '"Agent Final Message":\n\nはい、食べます。 Now say it in the past.\n\nSay it aloud when you are ready.' }],
 	}, "the tutor's whole reply, not a placeholder sent before the turn had finished");
-	assert.deepEqual(sentFrames.filter((frame) => "channel" in frame).map((frame) => (frame as { content: { text: string }[] }).content[0]!.text), ["はい、食べます。 Now say it in the past."], "what the tutor said on the way is passed on as commentary");
+	assert.deepEqual(sentFrames.filter((frame) => "channel" in frame), [{
+		type: "delegation.context.append",
+		delegation_item_id: "del_1",
+		channel: "commentary",
+		content: [{ type: "input_text", text: "はい、食べます。 Now say it in the past." }],
+	}], "what the tutor said on the way is passed on as commentary");
 	await manager.stop("chat_jp");
 });
 
