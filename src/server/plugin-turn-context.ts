@@ -13,6 +13,9 @@
  * open wakes no turn and carries nothing. It is deliberately not asked for steers, retries
  * or continuations.
  *
+ * Input that was spoken in Live Voice carries `live: true` in what the plugin is asked, so a
+ * plugin can tell a spoken turn from a typed one. It is not stored with the message.
+ *
  * A plugin without the operation, one that fails, and one slower than the limit all add
  * nothing: a lesson never waits on, or breaks because of, a plugin's background.
  */
@@ -25,10 +28,12 @@ const TURN_CONTEXT_MAX_CHARS = 4000;
 export interface TurnContextInput {
 	chatId: string;
 	agent: PluginAgentKind;
-	/** `message`: the learner typed a message. `answer`: the learner answered a question. */
+	/** `message`: the learner sent a message (typed, or spoken when `live` is set). `answer`: the learner answered a question. */
 	kind: "message" | "answer";
-	/** The learner's message as typed; empty for an answer. */
+	/** The learner's message as typed or as the live call wrote it down; empty for an answer. */
 	text: string;
+	/** Present, and true, only when the input was spoken in Live Voice (a delegated spoken turn). Absent for typed turns. */
+	live?: true;
 }
 interface TurnContextHost {
 	list(): Pick<PluginInfo, "id" | "manifest" | "enabled" | "status">[];

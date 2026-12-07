@@ -28,6 +28,8 @@ import {
 } from "../../agent/subscription-bridge.ts";
 import { handleChatInput } from "../chat-handler.ts";
 import { prepareAndSteerChat } from "../jobs.ts";
+import { gatherLiveContext } from "../plugin-live-context.ts";
+import { getPluginHost } from "../plugins.ts";
 import { sideChats } from "../side-chat.ts";
 import { effectiveSettings, stores } from "../stores.ts";
 import { isTurnRunning } from "../turn-liveness.ts";
@@ -85,9 +87,12 @@ export interface LiveSessionDeps {
 		liveTranscript?: LiveTranscriptEntry[];
 	} | null;
 	saveLiveTranscript?: (chatId: string, entries: LiveTranscriptEntry[]) => void;
-	runChatInput: (chatId: string, input: ChatInput) => Promise<Response>;
+	// FORK: `live` marks a delegated spoken turn; handleChatInput passes it on to plugins only.
+	runChatInput: (chatId: string, input: ChatInput, options?: { live?: boolean }) => Promise<Response>;
 	askSideQuestion?: (chatId: string, text: string, anchorMessageId: string) => Promise<Response>;
 	getLivePrompt?: () => string | undefined;
+	// FORK: the plugins' note on the lesson, asked once when a call starts (plugin-live-context.ts).
+	getLiveContext?: (chatId: string) => Promise<string | undefined>;
 	steerChat: (chatId: string, text: string) => Promise<"accepted" | "settled" | "stale">;
 	isRunning: (chatId: string) => boolean;
 	getRunningTurn: (chatId: string) => { subscribe(): ReadableStream<Uint8Array> } | undefined;
@@ -518,7 +523,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 				: { type: "text", text };
 			logLiveDiagnostic(`[live] delegation (${session.chatId}): route=${resolution.kind === "answer" ? "quiz-answer" : "main-turn"}`);
 
-			const response = await deps.runChatInput(session.chatId, input);
+			const response = await deps.runChatInput(session.chatId, input, { live: true });
 			if (!response.ok) {
 				const message = await extractErrorFromResponse(response);
 				await sendDelegationText(session, delegationItemId, formatAgentFinalMessage(message));
@@ -603,10 +608,15 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 			liveTranscript: priorTranscript,
 		});
 		const customInstructions = deps.getLivePrompt?.()?.trim() || undefined;
+		// FORK: whatever a plugin says, the call starts without it rather than not at all.
+		let subjectNotes: string | undefined;
+		try { subjectNotes = (await deps.getLiveContext?.(params.chatId))?.trim() || undefined; }
+		catch (error) { logLiveDiagnostic(`[live] plugin notes unavailable (${params.chatId}): ${error instanceof Error ? error.message : String(error)}`); }
 		const instructions = buildTutorLiveInstructions({
 			sessionTitle: freshRecord.title,
 			sessionKind: freshRecord.kind,
 			customInstructions,
+			subjectNotes,
 			...sessionContext,
 		});
 		const sessionSeed = endpoint
@@ -615,6 +625,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 				sessionTitle: freshRecord.title,
 				sessionKind: freshRecord.kind,
 				customInstructions,
+				subjectNotes,
 				...sessionContext,
 			});
 		const sessionAbort = new AbortController();
@@ -683,7 +694,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 				case "session.started":
 					session.started = true;
 					logLiveDiagnostic(
-						`[live] started (${params.chatId}, remote=${event.session.id}, seedChars=${sessionSeed?.length ?? 0}, seedEstTok=${sessionSeed ? estimateLiveContextTokens(sessionSeed) : 0}, customInstr=${customInstructions?.length ?? 0}, plan=${sessionContext.planSummary?.length ?? 0}, recent=${sessionContext.recentTurns?.length ?? 0}, priorVoice=${sessionContext.priorVoiceTurns?.length ?? 0}, active=${sessionContext.activePrompt?.length ?? 0})`,
+						`[live] started (${params.chatId}, remote=${event.session.id}, seedChars=${sessionSeed?.length ?? 0}, seedEstTok=${sessionSeed ? estimateLiveContextTokens(sessionSeed) : 0}, customInstr=${customInstructions?.length ?? 0}, notes=${subjectNotes?.length ?? 0}, plan=${sessionContext.planSummary?.length ?? 0}, recent=${sessionContext.recentTurns?.length ?? 0}, priorVoice=${sessionContext.priorVoiceTurns?.length ?? 0}, active=${sessionContext.activePrompt?.length ?? 0})`,
 					);
 					maybeSeedSessionContext();
 					if (!session.activeDelegationId) setPhase(session, session.paused ? "paused" : "listening");
@@ -915,7 +926,7 @@ function defaultDeps(): LiveSessionDeps {
 		saveLiveTranscript: (chatId, entries) => {
 			stores.chatStore.updateLiveTranscript(chatId, () => entries);
 		},
-		runChatInput: (chatId, input) => handleChatInput(chatId, input),
+		runChatInput: (chatId, input, options) => handleChatInput(chatId, input, undefined, undefined, undefined, options),
 		askSideQuestion: (chatId, text, anchorMessageId) => {
 			const livePrompt = effectiveSettings().agent.livePrompt?.trim();
 			const extraInstructions = [
@@ -930,6 +941,7 @@ function defaultDeps(): LiveSessionDeps {
 			}, { extraInstructions });
 		},
 		getLivePrompt: () => effectiveSettings().agent.livePrompt ?? undefined,
+		getLiveContext: async (chatId) => gatherLiveContext(await getPluginHost(), { chatId }),
 		steerChat: (chatId, text) => prepareAndSteerChat(chatId, { type: "steer", id: `steer_${randomUUID()}`, text }),
 		isRunning: (chatId) => isTurnRunning(chatId),
 		getRunningTurn: (chatId) => runningTurn(chatId),

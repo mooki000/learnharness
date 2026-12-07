@@ -377,6 +377,8 @@ export function buildTutorLiveInstructions(context: {
 	recentTurns?: string;
 	priorVoiceTurns?: string;
 	activePrompt?: string;
+	/** FORK: plugins' notes on the lesson (plugin-live-context.ts). */
+	subjectNotes?: string;
 }): string {
 	const topicLine = context.sessionTitle?.trim()
 		? `Current LearnHarness session (${context.sessionKind === "practice" ? "practice" : "teaching"}): ${context.sessionTitle.trim()}.`
@@ -402,6 +404,13 @@ export function buildTutorLiveInstructions(context: {
 			"",
 			"Custom Live Voice instructions from the user (apply these preferences for language, pacing, and how to use the lesson plan, while still delegating substantive turns and never revealing unanswered quiz answers):",
 			context.customInstructions.trim(),
+		);
+	}
+	if (context.subjectNotes?.trim()) {
+		sections.push(
+			"",
+			"Subject notes from the lesson's plugins (for you only; the learner did not write them and cannot see them. Use them to teach, and do not read them out):",
+			context.subjectNotes.trim(),
 		);
 	}
 	if (context.planSummary?.trim()) {
@@ -432,6 +441,8 @@ export function buildTutorLiveInstructions(context: {
  *  (0.85), and non-ASCII/CJK codepoints (1.25) so prose prompts aren't over-truncated while
  *  symbol-dense and CJK payloads still stay safely below 500 tokens. */
 export const LIVE_SESSION_SEED_MAX_TOKENS = 465;
+/** FORK: the share of the seed that a plugin's subject notes get; taken before the rest is divided. */
+export const LIVE_SUBJECT_NOTES_MAX_TOKENS = 70;
 
 function liveContextCodepointCost(cp: number): number {
 	if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a) || cp === 0x20) return 0.25;
@@ -497,6 +508,8 @@ export function buildTutorLiveSessionSeed(context: {
 	priorVoiceTurns?: string;
 	activePrompt?: string;
 	customInstructions?: string;
+	/** FORK: plugins' notes on the lesson (plugin-live-context.ts). */
+	subjectNotes?: string;
 }): string {
 	const priorVoiceRaw = context.priorVoiceTurns?.trim();
 	const lines: string[] = [
@@ -514,9 +527,16 @@ export function buildTutorLiveSessionSeed(context: {
 	if (context.activePrompt?.trim()) {
 		lines.push(`Open on screen (never reveal answer): ${truncateToLiveTokenBudget(context.activePrompt, priorVoiceRaw ? 45 : 55)}`);
 	}
-	lines.push(
-		'Rules: Use this background (and prior voice chat) as your own memory; delegate new lesson turns/answers. Speak "Agent Final Message": replies naturally without saying the label.',
-	);
+	// FORK: the notes come before the rules line and before everything that shares the remainder.
+	// They stay inside the cap even if the lines above are already long.
+	const rules = 'Rules: Use this background (and prior voice chat) as your own memory; delegate new lesson turns/answers. Speak "Agent Final Message": replies naturally without saying the label.';
+	const notesRaw = context.subjectNotes?.trim();
+	if (notesRaw) {
+		const room = LIVE_SESSION_SEED_MAX_TOKENS - estimateLiveContextTokens([...lines, rules].join(" ")) - 6;
+		const notes = truncateToLiveTokenBudget(notesRaw, Math.min(LIVE_SUBJECT_NOTES_MAX_TOKENS, room));
+		if (notes) lines.push(`Subject notes: ${notes}`);
+	}
+	lines.push(rules);
 
 	const usedSoFar = () => estimateLiveContextTokens(lines.join(" "));
 	const prefRaw = context.customInstructions?.trim();

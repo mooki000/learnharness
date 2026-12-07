@@ -9,6 +9,7 @@ import {
 	CODEX_LIVE_SIGNALING_URL,
 	DELEGATION_CHUNK_MAX_BYTES,
 	LIVE_SESSION_SEED_MAX_TOKENS,
+	LIVE_SUBJECT_NOTES_MAX_TOKENS,
 	buildCodexSidebandUrl,
 	buildFallbackAttestation,
 	buildTutorLiveInstructions,
@@ -32,7 +33,8 @@ import {
 	resolveLiveEndpointConfig,
 	type LiveSidebandSocket,
 } from "../src/server/live/transport.ts";
-import { createLiveSessionManager, LiveSessionError } from "../src/server/live/session-manager.ts";
+import { createLiveSessionManager, LiveSessionError, type LiveSessionDeps } from "../src/server/live/session-manager.ts";
+import { gatherLiveContext } from "../src/server/plugin-live-context.ts";
 const FAKE_JWT = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({
 	"https://api.openai.com/auth": { chatgpt_account_id: "acct_live_123" },
 })).toString("base64url")}.sig`;
@@ -1408,4 +1410,191 @@ test("buildTutorLiveSessionSeed preserves realistic long English custom prompt w
 	assert(estimateLiveContextTokens(seed) <= LIVE_SESSION_SEED_MAX_TOKENS);
 	assert(seed.includes("TAIL_PREFERENCE_MARKER"));
 	assert(seed.includes("ラーメンをください"));
+});
+
+// FORK: a plugin's note in the Live Voice context, and spoken turns marked as live.
+const SUBJECT_NOTE = "Learner is at N5. Due for review: は vs が, particle に. Keep sentences short; one question at a time.";
+const notesBase = {
+	sessionTitle: "日本語",
+	sessionKind: "teach",
+	compactMemory: 'started with "trying to learn japanese"; covered Meaning, Particles; now on Verb basics',
+	planTitles: Array.from({ length: 18 }, (_, i) => `${i + 1}. 日本語トピック${i + 1}`).join("; "),
+	activePrompt: "Question: 犬は見ない / 犬は見なかった",
+	recentTurns: "Learner: 食べなかったって過去否定？\n\nTutor: はい、ないの過去形はなかったです。",
+	customInstructions: "We are primarily using Live Voice for learning Japanese. ".repeat(30),
+};
+const notesVoiceHistory = Array.from({ length: 12 }, (_, i): LiveTranscriptEntry[] => [
+	{ role: "user", turn: i + 1, text: `Voice topic number ${i + 1} about Japanese grammar step ${i + 1}.`, final: true },
+	{ role: "assistant", turn: i + 1, text: `Tutor voice reply ${i + 1} covering example ${i + 1}.`, final: true },
+]).flat();
+const notesVoiceTurns = extractPriorVoiceTurns(sanitizeLiveTranscript(notesVoiceHistory))!;
+
+/** A manager over one fake chat; `seen` collects the instructions the call opened with and what it was sent. */
+function notesManager(deps: Partial<LiveSessionDeps> = {}, chat: ReturnType<LiveSessionDeps["getChat"]> = { id: "chat_notes", title: "日本語", kind: "teach", messages: [] }) {
+	const seen = { instructions: "", frames: [] as { type?: string; channel?: string; content?: { text?: string }[] }[] };
+	let emitWire: (event: LiveWireEvent) => void = () => {};
+	const manager = createLiveSessionManager({
+		getChat: () => chat,
+		runChatInput: async () => new Response("", { status: 200 }),
+		steerChat: async () => "stale",
+		isRunning: () => false,
+		getRunningTurn: () => undefined,
+		getEndpoint: () => undefined,
+		refreshCodex: async () => {},
+		isCodexConnected: () => true,
+		leaseCodexAuth: async () => ({ accessToken: "tok", accountId: "acct" }),
+		watchCodexAbort: () => ({ controller: new AbortController(), release: () => {} }),
+		createTransport: (options) => {
+			seen.instructions = options.instructions;
+			emitWire = options.onEvent;
+			return {
+				sdpAnswer: "v=0\r\n",
+				connect: async () => { emitWire({ type: "session.started", session: { id: "rtc_notes" } }); },
+				send: async (payload) => { seen.frames.push(payload as (typeof seen.frames)[number]); },
+				close: async () => {},
+			};
+		},
+		...deps,
+	});
+	return { manager, seen, emit: (event: LiveWireEvent) => emitWire(event) };
+}
+const seedOf = (seen: ReturnType<typeof notesManager>["seen"]) => seen.frames.filter((frame) => frame.type === "session.context.append").map((frame) => frame.content?.[0]?.text ?? "");
+async function until(condition: () => boolean) {
+	for (let i = 0; i < 200 && !condition(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+	assert(condition(), "timed out waiting");
+}
+
+test("buildTutorLiveSessionSeed gives a plugin's subject notes a budget of their own and still fits the cap, with and without prior voice chat", () => {
+	for (const priorVoiceTurns of [undefined, notesVoiceTurns]) {
+		const without = buildTutorLiveSessionSeed({ ...notesBase, priorVoiceTurns });
+		const seed = buildTutorLiveSessionSeed({ ...notesBase, priorVoiceTurns, subjectNotes: SUBJECT_NOTE });
+		assert(estimateLiveContextTokens(seed) <= LIVE_SESSION_SEED_MAX_TOKENS);
+		assert(seed.includes(`Subject notes: ${SUBJECT_NOTE}`), "the whole note is in");
+		assert(seed.includes("User preferences:"), "the long custom prompt still gets what is left");
+		if (priorVoiceTurns) {
+			assert(seed.includes("Prior voice chat (memory only; wait for learner):"));
+			assert(seed.includes("Tutor voice reply 12 covering example 12."), "the newest voice exchange survives");
+		}
+		// Nothing to say means the seed is exactly what it was without the extension.
+		assert.equal(buildTutorLiveSessionSeed({ ...notesBase, priorVoiceTurns, subjectNotes: " \n " }), without);
+	}
+});
+
+test("subject notes are cut to their own budget in any language, and the rest of the seed shares what is left", () => {
+	for (const long of ["Review the particle は against が in short sentences before moving on. ".repeat(20), "助詞の復習を短い文で行い、次に進む前に確認する。".repeat(20)]) {
+		const seed = buildTutorLiveSessionSeed({ ...notesBase, priorVoiceTurns: notesVoiceTurns, subjectNotes: long });
+		const part = seed.match(/Subject notes: (.+?) Rules:/)![1]!;
+		assert(estimateLiveContextTokens(part) <= LIVE_SUBJECT_NOTES_MAX_TOKENS);
+		assert(part.endsWith("…"));
+		assert(estimateLiveContextTokens(seed) <= LIVE_SESSION_SEED_MAX_TOKENS);
+		assert(seed.includes("Prior voice chat (memory only; wait for learner):"));
+		assert(seed.includes("User preferences:"));
+	}
+});
+
+test("gatherLiveContext asks every active plugin for liveContext with the chat id, cuts each answer to 600 characters and joins them", async () => {
+	const calls: { id: string; operation: string; input: unknown }[] = [];
+	const answers: Record<string, unknown> = {
+		first: { text: "  first note  " },
+		second: { text: "y".repeat(900) },
+		blank: { text: "   " },
+		odd: "just a string",
+		none: null,
+		off: { text: "never asked" },
+	};
+	const host = {
+		list: () => Object.keys(answers).map((id) => ({ id, enabled: id !== "off", status: "active" as const })),
+		call: async (id: string, operation: string, input?: unknown) => { calls.push({ id, operation, input }); return answers[id]; },
+	};
+	assert.equal(await gatherLiveContext(host, { chatId: "chat_x" }), `first note\n${"y".repeat(600)}`);
+	assert.deepEqual(calls.map((call) => call.id), ["first", "second", "blank", "odd", "none"]);
+	assert.deepEqual(calls[0], { id: "first", operation: "liveContext", input: { chatId: "chat_x" } });
+	assert.equal(await gatherLiveContext({ list: () => [], call: async () => undefined }, { chatId: "chat_x" }), undefined);
+});
+
+test("createLiveSessionManager seeds the plugins' note once; a failing, odd or slow plugin adds nothing and never breaks or holds up the start", async () => {
+	const stalled = Promise.withResolvers<{ text: string }>();
+	const calls: { id: string; operation: string; input: unknown }[] = [];
+	const host = {
+		list: () => ["japanese", "stalled", "broken", "plain"].map((id) => ({ id, enabled: true, status: "active" as const })),
+		async call(id: string, operation: string, input?: unknown) {
+			calls.push({ id, operation, input });
+			if (id === "japanese") return { text: SUBJECT_NOTE };
+			if (id === "stalled") return stalled.promise;
+			if (id === "plain") throw new Error(`Unknown plugin operation: ${operation}`);
+			throw new Error("boom");
+		},
+	};
+	const { manager, seen } = notesManager({
+		getLiveContext: (chatId) => gatherLiveContext(host, { chatId }, 30),
+		getLivePrompt: () => notesBase.customInstructions,
+	}, { id: "chat_notes", title: "日本語", kind: "teach", messages: [], liveTranscript: notesVoiceHistory });
+	const started = Date.now();
+	await manager.start({ chatId: "chat_notes", sdpOffer: "v=0\r\n" });
+	assert(Date.now() - started < 2000, "the stalled plugin was not waited for");
+	stalled.resolve({ text: "TOO_LATE" });
+	await Promise.resolve();
+
+	assert.deepEqual(calls.map((call) => [call.id, call.operation, call.input]), ["japanese", "stalled", "broken", "plain"].map((id) => [id, "liveContext", { chatId: "chat_notes" }]));
+	const seeds = seedOf(seen);
+	assert.equal(seeds.length, 1);
+	assert(estimateLiveContextTokens(seeds[0]!) <= LIVE_SESSION_SEED_MAX_TOKENS);
+	assert(seeds[0]!.includes(`Subject notes: ${SUBJECT_NOTE}`));
+	assert(seeds[0]!.includes("Prior voice chat (memory only; wait for learner):"));
+	assert(!seeds[0]!.includes("TOO_LATE"));
+	await manager.stop("chat_notes");
+});
+
+test("createLiveSessionManager starts without the note when the plugin host itself fails", async () => {
+	for (const getLiveContext of [async () => { throw new Error("plugin host is down"); }, () => { throw new Error("plugin host is down"); }] as LiveSessionDeps["getLiveContext"][]) {
+		const { manager, seen } = notesManager({ getLiveContext });
+		const started = await manager.start({ chatId: "chat_notes", sdpOffer: "v=0\r\n" });
+		await Promise.resolve();
+		assert.equal(started.sdpAnswer, "v=0\r\n");
+		const seeds = seedOf(seen);
+		assert.equal(seeds.length, 1);
+		assert(!seeds[0]!.includes("Subject notes"));
+		assert(!seen.instructions.includes("Subject notes"));
+		await manager.stop("chat_notes");
+	}
+});
+
+test("createLiveSessionManager in endpoint mode puts the plugins' note in the instructions, next to the custom prompt", async () => {
+	const asked: string[] = [];
+	const { manager, seen } = notesManager({
+		getEndpoint: () => ({ baseUrl: "https://voice.example/v1" }),
+		getLivePrompt: () => "Mix Japanese and English naturally.",
+		getLiveContext: async (chatId) => { asked.push(chatId); return `${SUBJECT_NOTE}\nSecond plugin: review the te-form.`; },
+	});
+	await manager.start({ chatId: "chat_notes", sdpOffer: "v=0\r\n" });
+	assert.deepEqual(asked, ["chat_notes"]);
+	const { instructions } = seen;
+	assert(instructions.includes("Subject notes from the lesson's plugins"));
+	assert(instructions.includes(`${SUBJECT_NOTE}\nSecond plugin: review the te-form.`));
+	assert(instructions.indexOf("Mix Japanese and English naturally.") < instructions.indexOf(SUBJECT_NOTE), "the note follows the custom prompt");
+	assert.deepEqual(seedOf(seen), [], "endpoint mode sends no separate seed");
+	await manager.stop("chat_notes");
+});
+
+test("createLiveSessionManager marks delegated spoken turns live: a spoken message and a spoken quiz answer", async () => {
+	let messages: LhMessage[] = [{
+		...assistantMessage([{ type: "toolCall", id: "call_explain", name: "explain", arguments: { type: "check", nodeId: "te-form", question: "Explain how to form the て-form of 飲む.", correctAnswer: "Change む to んで: 飲んで." } }], "toolUse"),
+		id: "msg_explain",
+	}];
+	const runs: { type: string; options?: { live?: boolean } }[] = [];
+	const { manager, seen, emit } = notesManager({
+		getChat: () => ({ id: "chat_notes", title: "日本語", kind: "teach", messages }),
+		runChatInput: async (_chatId, input, options) => {
+			runs.push({ type: input.type, options });
+			messages = []; // the question is answered
+			return new Response("", { status: 200 });
+		},
+	});
+	await manager.start({ chatId: "chat_notes", sdpOffer: "v=0\r\n" });
+	emit({ type: "delegation.created", item: { type: "delegation", target: "client", id: "del_1", content: [{ type: "input_text", text: "む becomes んで so it is 飲んで" }] } });
+	emit({ type: "delegation.created", item: { type: "delegation", target: "client", id: "del_2", content: [{ type: "input_text", text: "How do I say water?" }] } });
+	await until(() => seen.frames.filter((frame) => frame.type === "delegation.context.append").length === 2);
+
+	assert.deepEqual(runs, [{ type: "answer", options: { live: true } }, { type: "text", options: { live: true } }]);
+	await manager.stop("chat_notes");
 });

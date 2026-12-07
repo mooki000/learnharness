@@ -57,6 +57,14 @@ test("a slow plugin is not waited for, an empty message asks nobody, and long ba
 	assert.equal(await gatherTurnContext(host({}), input), undefined);
 });
 
+test("a spoken turn reaches the plugin operation with live: true, and a typed turn without the key", async () => {
+	const plugins = host({ japanese: { handler: () => "note" } });
+	await gatherTurnContext(plugins, { ...input, live: true });
+	await gatherTurnContext(plugins, input);
+	assert.deepEqual(plugins.calls.map(call => call.input), [{ ...input, live: true }, input]);
+	assert.equal("live" in (plugins.calls[1]!.input as object), false);
+});
+
 test("stored background reaches the model as one more block of its message and nothing else changes", () => {
 	const first = newUserMessage("Why was that wrong?");
 	const plain = newUserMessage("thanks");

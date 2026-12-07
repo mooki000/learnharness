@@ -37,14 +37,14 @@ const openQuiz = {
 	content: [{ type: "toolCall", id: "call-quiz", name: "quiz", arguments: { question: "q", options: [{ label: "a" }], correctAnswer: "a", explanation: "" } }],
 } as unknown as LhMessage;
 
-/** One typed learner message through the handler; returns what was stored and what the model was sent. */
-async function turn(text: string, gather: (query: TurnContextInput) => Promise<string | undefined>, before: LhMessage[] = []) {
+/** One learner message through the handler (`liveOptions`: as Live Voice sends a delegated spoken turn); returns what was stored and what the model was sent. */
+async function turn(text: string, gather: (query: TurnContextInput) => Promise<string | undefined>, before: LhMessage[] = [], liveOptions?: { live?: boolean }) {
 	const chat = chatStore.createChat("Synthetic turn-context test");
 	chatStore.saveSettings(chat.id, { model: { provider, id: "chat-model" } });
 	if (before.length) chatStore.saveMessages(chat.id, before);
 	faux.setResponses([fauxAssistantMessage([fauxText("done")])]);
 	sent.length = 0;
-	const response = await handleChatInput(chat.id, { type: "text", text }, options => createTeacherAgent(undefined, { ...options, tools: {} }), undefined, query => gather({ ...query, chatId: chat.id }));
+	const response = await handleChatInput(chat.id, { type: "text", text }, options => createTeacherAgent(undefined, { ...options, tools: {} }), undefined, query => gather({ ...query, chatId: chat.id }), liveOptions);
 	assert.equal(response.status, 200, await response.clone().text());
 	const handle = runningTurn(chat.id);
 	if (handle) await new Response(handle.subscribe()).text();
@@ -83,7 +83,8 @@ test("with a question already open nothing is gathered at all, and a failing gat
 	assert.equal(failed.stored.content, "Why was that wrong?");
 });
 
-test("an answer stores the gathered background on its result and the model receives it inside that result", async () => {
+/** One quiz answer through the handler, onto an open question; returns the stored result and the model's view. */
+async function answered(gather: (query: TurnContextInput) => Promise<string | undefined>, liveOptions?: { live?: boolean }) {
 	const chat = chatStore.createChat("Synthetic turn-context answer test");
 	chatStore.saveSettings(chat.id, { model: { provider, id: "chat-model" } });
 	// A complete quiz call, so that it is a question waiting for its answer.
@@ -91,20 +92,49 @@ test("an answer stores the gathered background on its result and the model recei
 	chatStore.saveMessages(chat.id, [quiz]);
 	faux.setResponses([fauxAssistantMessage([fauxText("done")])]);
 	sent.length = 0;
-	const queries: TurnContextInput[] = [];
 	const answer = { kind: "quiz", questionText: "q", dontKnow: false, answers: [{ label: "a", index: 0 }], correct: true } as never;
-	const response = await handleChatInput(chat.id, { type: "answer", toolCallId: "call-quiz", answer }, options => createTeacherAgent(undefined, { ...options, tools: {} }), undefined,
-		async query => { queries.push(query); return "[Background] a new sitting begins"; });
+	const response = await handleChatInput(chat.id, { type: "answer", toolCallId: "call-quiz", answer }, options => createTeacherAgent(undefined, { ...options, tools: {} }), undefined, gather, liveOptions);
 	assert.equal(response.status, 200, await response.clone().text());
 	const handle = runningTurn(chat.id);
 	if (handle) await new Response(handle.subscribe()).text();
+	return { chat, stored: chatStore.getChat(chat.id)!.messages.find(message => message.role === "toolResult")! };
+}
+
+test("an answer stores the gathered background on its result and the model receives it inside that result", async () => {
+	const queries: TurnContextInput[] = [];
+	const { stored } = await answered(async query => { queries.push(query); return "[Background] a new sitting begins"; });
 
 	assert.deepEqual(queries.map(query => [query.kind, query.text, query.agent]), [["answer", "", "prober"]]);
-	const stored = chatStore.getChat(chat.id)!.messages.find(message => message.role === "toolResult")!;
 	assert.equal(stored.lhContext, "[Background] a new sitting begins");
 	assert.doesNotMatch(JSON.stringify(stored.content), /a new sitting begins/, "the record keeps the answer as it was given");
 	const wire = sent[0]!.messages.find(message => message.role === "toolResult")!;
 	assert.match(JSON.stringify(wire.content), /a new sitting begins/);
 	// The answer still follows its question directly: the background is not a message of its own.
 	assert.deepEqual(sent[0]!.messages.map(message => message.role as string).filter(role => role !== "system"), ["assistant", "toolResult"]);
+});
+
+test("a spoken message tells the plugin it was spoken, a typed one does not, and the stored message is the same shape either way", async () => {
+	const queries: TurnContextInput[] = [];
+	const gather = async (query: TurnContextInput) => { queries.push(query); return "[Background] keep it short"; };
+	const typed = await turn("Why was that wrong?", gather);
+	const spoken = await turn("Why was that wrong?", gather, [], { live: true });
+
+	assert.equal("live" in queries[0]!, false, "a typed turn carries no marker at all");
+	assert.equal(queries[1]!.live, true);
+	assert.deepEqual({ kind: queries[1]!.kind, text: queries[1]!.text }, { kind: queries[0]!.kind, text: queries[0]!.text });
+	assert.equal(spoken.stored.lhContext, "[Background] keep it short");
+	assert.deepEqual(Object.keys(spoken.stored).sort(), Object.keys(typed.stored).sort());
+	assert.doesNotMatch(JSON.stringify(chatStore.getChat(spoken.chat.id)), /"live"/, "the marker is not saved in the record");
+});
+
+test("a spoken quiz answer tells the plugin it was spoken, a typed one does not, and the stored result is the same shape either way", async () => {
+	const queries: TurnContextInput[] = [];
+	const gather = async (query: TurnContextInput) => { queries.push(query); return "[Background] a new sitting begins"; };
+	const typed = await answered(gather);
+	const spoken = await answered(gather, { live: true });
+
+	assert.deepEqual(queries.map(query => [query.kind, "live" in query ? query.live : "absent"]), [["answer", "absent"], ["answer", true]]);
+	assert.equal(spoken.stored.lhContext, "[Background] a new sitting begins");
+	assert.deepEqual(Object.keys(spoken.stored).sort(), Object.keys(typed.stored).sort());
+	assert.doesNotMatch(JSON.stringify(chatStore.getChat(spoken.chat.id)), /"live"/, "the marker is not saved in the record");
 });

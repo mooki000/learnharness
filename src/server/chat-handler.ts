@@ -239,6 +239,9 @@ export async function handleChatInput(
 	gatherContext: ((query: TurnContextInput) => Promise<string | undefined>) | undefined = buildAgent
 		? undefined
 		: async (query) => gatherTurnContext(await getPluginHost(), query),
+	// FORK: set by Live Voice for a delegated spoken turn. Only plugins hear of it (as `live`
+	// in the turn-context query); it is not stored and changes no message.
+	options: { live?: boolean } = {},
 ): Promise<Response> {
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
@@ -470,6 +473,7 @@ export async function handleChatInput(
 			turnContext = await gatherContext({
 				chatId, kind: answering ? "answer" : "message", text: input.type === "text" ? input.text : "",
 				agent: record.kind === "practice" ? "practice" : hasProbeDone(record.messages) ? "teacher" : "prober",
+				...(options.live ? { live: true as const } : {}),
 			});
 		} catch (error) { console.error("[plugins] Turn context unavailable:", error); }
 	}
