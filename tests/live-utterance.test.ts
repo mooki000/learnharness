@@ -25,6 +25,7 @@ function setup(overrides: Partial<UtteranceDeps> = {}) {
 			return { sdpAnswer: "v=0\r\ns=answer\r\n", connect: async () => {}, send: async (payload: object) => { call.sent.push(payload); }, close: async () => { call.closed = true; } };
 		},
 		settleMs: 40,
+		firstSignMs: 40,
 		...overrides,
 	});
 	return { manager, calls };
@@ -108,11 +109,40 @@ test("a stretch the model never finishes still counts by its words", async () =>
 	const began = Date.now();
 	assert.deepEqual(await manager.stop(id), { status: "ended", transcript: "犬が好き", partial: "", speaking: false });
 	assert.ok(Date.now() - began >= 25, "it waited for the model before giving up");
-	// Nothing said: no waiting.
+	// A call that is not listening yet has nothing to wait for.
 	const quiet = await manager.start({ sdpOffer: "v=0" });
 	const at = Date.now();
 	assert.deepEqual(await manager.stop(quiet.id), { status: "ended", transcript: "", partial: "", speaking: false });
 	assert.ok(Date.now() - at < 25);
+});
+
+test("stopping right after a short sentence waits for the model's first sign of it", async () => {
+	const { manager, calls } = setup({ firstSignMs: 300, settleMs: 300 });
+	const listening = async () => {
+		const { id } = await manager.start({ sdpOffer: "v=0" });
+		calls.at(-1)!.emit({ type: "session.started", session: { id: "rtc" } });
+		return { id, emit: calls.at(-1)!.emit };
+	};
+	// 犬が好きだ was said and Stop pressed at once: the model has reported nothing yet.
+	const short = await listening();
+	const stopped = manager.stop(short.id);
+	setTimeout(() => short.emit({ type: "turn.created", turn: { id: "t1", role: "user", transcript: "" } }), 20);
+	setTimeout(() => { short.emit(word("犬が好きだ")); short.emit(userDone("犬が好きだ")); }, 60);
+	assert.deepEqual(await stopped, { status: "ended", transcript: "犬が好きだ", partial: "", speaking: false });
+
+	// Nothing was said: the wait is bounded and the answer is empty.
+	const silent = await listening();
+	const began = Date.now();
+	assert.deepEqual(await manager.stop(silent.id), { status: "ended", transcript: "", partial: "", speaking: false });
+	assert.ok(Date.now() - began >= 280 && Date.now() - began < 600, "one bounded wait for a first sign, none for a stretch that never began");
+
+	// A sentence that is already written down is returned without waiting.
+	const done = await listening();
+	done.emit(word("ねこ"));
+	done.emit(userDone("ねこ"));
+	const at = Date.now();
+	assert.equal((await manager.stop(done.id))!.transcript, "ねこ");
+	assert.ok(Date.now() - at < 100);
 });
 
 test("a call ends by itself after its time limit, and a service error ends it with the reason", async () => {

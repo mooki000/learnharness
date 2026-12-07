@@ -26,6 +26,9 @@ const MAX_ACTIVE = 2;
 const MAX_CALL_MS = 60_000;
 /** After the learner stops: how long to wait for the model to finish writing a stretch of speech down. */
 const SETTLE_MS = 2_000;
+/** After the learner stops with nothing reported yet: how long to wait for the model's first sign of
+ *  speech. It reports a short sentence only after it was said (about half a second in the trial). */
+const FIRST_SIGN_MS = 1_500;
 /** A finished call's text stays readable this long, for a client that asks once more. */
 const RETAIN_MS = 60_000;
 const MAX_SDP_CHARS = 64_000;
@@ -63,6 +66,7 @@ export interface UtteranceDeps {
 	createTransport: (options: LiveTransportOptions) => Pick<LiveTransport, "connect" | "send" | "close" | "sdpAnswer">;
 	maxCallMs?: number;
 	settleMs?: number;
+	firstSignMs?: number;
 	retainMs?: number;
 	readyMs?: number;
 }
@@ -88,13 +92,15 @@ interface Call {
 	abort: AbortController;
 	limit?: ReturnType<typeof setTimeout>;
 	ready?: ReturnType<typeof setTimeout>;
-	onSettled: Set<() => void>;
+	/** Run after every event and at the end: whoever waits for something checks again. */
+	onChange: Set<() => void>;
 }
 
 export function createUtteranceManager(deps: UtteranceDeps): UtteranceManager {
 	const calls = new Map<string, Call>();
 	const maxCallMs = deps.maxCallMs ?? MAX_CALL_MS;
 	const settleMs = deps.settleMs ?? SETTLE_MS;
+	const firstSignMs = deps.firstSignMs ?? FIRST_SIGN_MS;
 	const retainMs = deps.retainMs ?? RETAIN_MS;
 	const readyMs = deps.readyMs ?? READY_MS;
 
@@ -113,8 +119,7 @@ export function createUtteranceManager(deps: UtteranceDeps): UtteranceManager {
 		if (error) call.error = error;
 		clearTimeout(call.limit);
 		clearTimeout(call.ready);
-		for (const settled of call.onSettled) settled();
-		call.onSettled.clear();
+		for (const check of [...call.onChange]) check();
 		call.abort.abort();
 		await call.transport?.close().catch(() => {});
 		const forget = setTimeout(() => { calls.delete(call.id); }, retainMs);
@@ -146,8 +151,6 @@ export function createUtteranceManager(deps: UtteranceDeps): UtteranceManager {
 				call.turns.push(event.turn.transcript || call.words.join(""));
 				call.words = [];
 				call.speaking = false;
-				for (const settled of call.onSettled) settled();
-				call.onSettled.clear();
 				break;
 			case "error":
 				void end(call, event.message);
@@ -155,7 +158,18 @@ export function createUtteranceManager(deps: UtteranceDeps): UtteranceManager {
 			default:
 				break;
 		}
+		for (const check of [...call.onChange]) check();
 	};
+
+	/** Resolves once `holds()` is true, the call has ended, or `ms` have passed. */
+	const waitFor = (call: Call, holds: () => boolean, ms: number) => new Promise<void>((resolve) => {
+		if (holds() || call.ended) { resolve(); return; }
+		const check = () => { if (holds() || call.ended) finish(); };
+		const finish = () => { clearTimeout(timer); call.onChange.delete(check); resolve(); };
+		const timer = setTimeout(finish, ms);
+		timer.unref?.();
+		call.onChange.add(check);
+	});
 
 	async function start(params: { sdpOffer: string; context?: string }): Promise<{ id: string; sdpAnswer: string }> {
 		if (typeof params.sdpOffer !== "string" || !params.sdpOffer.trim() || params.sdpOffer.length > MAX_SDP_CHARS) {
@@ -168,7 +182,7 @@ export function createUtteranceManager(deps: UtteranceDeps): UtteranceManager {
 		}
 		let endpoint: LiveEndpointConfig | undefined;
 		try { endpoint = deps.getEndpoint(); } catch { endpoint = undefined; }
-		const call: Call = { id: randomUUID(), started: false, preparing: context.length > 0, ended: false, turns: [], words: [], speaking: false, abort: new AbortController(), onSettled: new Set() };
+		const call: Call = { id: randomUUID(), started: false, preparing: context.length > 0, ended: false, turns: [], words: [], speaking: false, abort: new AbortController(), onChange: new Set() };
 		calls.set(call.id, call);
 		call.transport = deps.createTransport({
 			sessionId: `utterance-${call.id}`,
@@ -216,15 +230,11 @@ export function createUtteranceManager(deps: UtteranceDeps): UtteranceManager {
 	async function stop(id: string): Promise<UtteranceState | null> {
 		const call = calls.get(id);
 		if (!call) return null;
-		if (!call.ended && call.speaking) {
-			// The learner has stopped, but the model is still writing the last stretch down.
-			await new Promise<void>((resolve) => {
-				const timer = setTimeout(done, settleMs);
-				timer.unref?.();
-				function done() { clearTimeout(timer); call!.onSettled.delete(done); resolve(); }
-				call.onSettled.add(done);
-			});
-		}
+		// The model reports speech a moment after it was said. A learner who stops right after a short
+		// sentence must not lose it, so a call that has reported nothing yet gets a moment to do so.
+		if (call.started && !call.preparing) await waitFor(call, () => call.speaking || call.turns.length > 0 || call.words.length > 0, firstSignMs);
+		// The learner has stopped, but the model may still be writing the last stretch down.
+		await waitFor(call, () => !call.speaking, settleMs);
 		await end(call);
 		return stateOf(call);
 	}
