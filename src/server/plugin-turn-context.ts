@@ -1,15 +1,17 @@
 /**
  * FORK EXTENSION (not part of the upstream plugin API): per-message plugin background.
  *
- * Before a normal learner message goes to the model, every active plugin whose backend
- * registered an operation named `turnContext` is asked for background on that message.
- * The answer is stored on the user message as `lhContext` (app-only, never shown to the
- * learner) and reaches the model as an extra text block of that message at the one wire
- * seam (toLlmMessages).
+ * Before a learner's message or answer goes to the model, every active plugin whose backend
+ * registered an operation named `turnContext` is asked for background on it. What it
+ * returns is stored on that message as `lhContext` (app-only, never shown to the learner)
+ * and reaches the model as an extra text block of the same message at the one wire seam
+ * (toLlmMessages): on the learner's message, or inside the result of the answered question.
+ * It is never a message of its own, so nothing comes between a question and its answer.
  *
- * It is asked once, when the message is sent. Retries and later turns reuse the stored
- * text, so what the provider has cached keeps matching. It is deliberately not asked for
- * answers to open questions, steers, retries or continuations.
+ * It is asked once, when the input is sent. Retries and later turns reuse the stored text,
+ * so what the provider has cached keeps matching. An answer that leaves another question
+ * open wakes no turn and carries nothing. It is deliberately not asked for steers, retries
+ * or continuations.
  *
  * A plugin without the operation, one that fails, and one slower than the limit all add
  * nothing: a lesson never waits on, or breaks because of, a plugin's background.
@@ -23,7 +25,9 @@ const TURN_CONTEXT_MAX_CHARS = 4000;
 export interface TurnContextInput {
 	chatId: string;
 	agent: PluginAgentKind;
-	/** The learner's message as typed. */
+	/** `message`: the learner typed a message. `answer`: the learner answered a question. */
+	kind: "message" | "answer";
+	/** The learner's message as typed; empty for an answer. */
 	text: string;
 }
 interface TurnContextHost {
@@ -32,7 +36,7 @@ interface TurnContextHost {
 }
 
 export async function gatherTurnContext(host: TurnContextHost, input: TurnContextInput, timeoutMs = TURN_CONTEXT_TIMEOUT_MS): Promise<string | undefined> {
-	if (!input.text.trim()) return undefined;
+	if (input.kind !== "answer" && !input.text.trim()) return undefined;
 	const { promise: late, resolve: expire } = Promise.withResolvers<undefined>();
 	const timer = setTimeout(expire, timeoutMs);
 	try {

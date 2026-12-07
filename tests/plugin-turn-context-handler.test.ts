@@ -82,3 +82,29 @@ test("with a question already open nothing is gathered at all, and a failing gat
 	assert.equal(failed.stored.lhContext, undefined);
 	assert.equal(failed.stored.content, "Why was that wrong?");
 });
+
+test("an answer stores the gathered background on its result and the model receives it inside that result", async () => {
+	const chat = chatStore.createChat("Synthetic turn-context answer test");
+	chatStore.saveSettings(chat.id, { model: { provider, id: "chat-model" } });
+	// A complete quiz call, so that it is a question waiting for its answer.
+	const quiz = { ...openQuiz, content: [{ type: "toolCall", id: "call-quiz", name: "quiz", arguments: { question: "Which planet is closest to the sun?", options: [{ label: "Venus" }, { label: "Mercury" }, { label: "Mars" }], correctAnswer: "Mercury", explanation: "Mercury is the innermost planet.", type: "check", nodeId: "planet-order" } }] } as unknown as LhMessage;
+	chatStore.saveMessages(chat.id, [quiz]);
+	faux.setResponses([fauxAssistantMessage([fauxText("done")])]);
+	sent.length = 0;
+	const queries: TurnContextInput[] = [];
+	const answer = { kind: "quiz", questionText: "q", dontKnow: false, answers: [{ label: "a", index: 0 }], correct: true } as never;
+	const response = await handleChatInput(chat.id, { type: "answer", toolCallId: "call-quiz", answer }, options => createTeacherAgent(undefined, { ...options, tools: {} }), undefined,
+		async query => { queries.push(query); return "[Background] a new sitting begins"; });
+	assert.equal(response.status, 200, await response.clone().text());
+	const handle = runningTurn(chat.id);
+	if (handle) await new Response(handle.subscribe()).text();
+
+	assert.deepEqual(queries.map(query => [query.kind, query.text, query.agent]), [["answer", "", "prober"]]);
+	const stored = chatStore.getChat(chat.id)!.messages.find(message => message.role === "toolResult")!;
+	assert.equal(stored.lhContext, "[Background] a new sitting begins");
+	assert.doesNotMatch(JSON.stringify(stored.content), /a new sitting begins/, "the record keeps the answer as it was given");
+	const wire = sent[0]!.messages.find(message => message.role === "toolResult")!;
+	assert.match(JSON.stringify(wire.content), /a new sitting begins/);
+	// The answer still follows its question directly: the background is not a message of its own.
+	assert.deepEqual(sent[0]!.messages.map(message => message.role as string).filter(role => role !== "system"), ["assistant", "toolResult"]);
+});

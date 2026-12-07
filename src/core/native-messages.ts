@@ -110,9 +110,9 @@ export type LhMessage = (UserMessage | AssistantMessage | ToolResultMessage | Lh
 	lhQuestions?: PluginQuestionOccurrenceMap;
 	/** Exact binding for genuine plugin-question results (details stays public envelope). */
 	lhQuestionOccurrence?: PluginQuestionOccurrence;
-	/** FORK: plugin background gathered for this learner message when it was sent
-	 * (server/plugin-turn-context.ts). App-only in the record and never shown to the
-	 * learner; the wire seam appends it to the message for the model. */
+	/** FORK: plugin background gathered for this learner message, or for the answer this
+	 * result holds, when it was sent (server/plugin-turn-context.ts). App-only in the record
+	 * and never shown to the learner; the wire seam appends it to the message for the model. */
 	lhContext?: string;
 };
 
@@ -243,6 +243,15 @@ export function withTurnContext(appends: LhMessage[], context: string | undefine
 	if (!context || hasUnresolvedQuestion(admitted)) return appends;
 	let at = appends.length - 1;
 	while (at >= 0 && appends[at]!.role !== "user") at--;
+	return at < 0 ? appends : appends.map((message, i) => (i === at ? { ...message, lhContext: context } : message));
+}
+
+/** FORK: store plugin background on the answer that wakes the turn. An answer that leaves
+ * another question open wakes nothing, so it carries nothing; the last answer does. */
+export function withAnswerContext(appends: LhMessage[], context: string | undefined, admitted: readonly LhMessage[]): LhMessage[] {
+	if (!context || hasUnresolvedQuestion([...admitted, ...appends])) return appends;
+	let at = appends.length - 1;
+	while (at >= 0 && appends[at]!.role !== "toolResult") at--;
 	return at < 0 ? appends : appends.map((message, i) => (i === at ? { ...message, lhContext: context } : message));
 }
 
@@ -654,6 +663,12 @@ function withModelContext(message: UserMessage, context: string | undefined): Us
 	return { ...message, content: [...content, { type: "text", text: context }] };
 }
 
+/** FORK: on an answer it rides the answered question's result, so no message is added
+ * between a question and its answer. */
+function withResultContext(message: ToolResultMessage, context: string | undefined): ToolResultMessage {
+	return context ? { ...message, content: [...message.content, { type: "text", text: context }] } : message;
+}
+
 /**
  * AgentMessage[] → the provider wire (the agent's convertToLlm — required
  * by pi-agent-core's loop config, the ONE place model-facing decisions
@@ -739,7 +754,8 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 		const { id: _id, cliContextWindow: _cliContextWindow, lhQuestions: _lhQuestions, lhQuestionOccurrence: _lhQuestionOccurrence, lhContext, ...native } = m as LhMessage;
 		// Learner citations are links in the record; the wire carries them
 		// expanded (core/citations.ts) — the one model-facing rewrite.
-		out.push(role === "user" ? withModelContext(expandUserCitations(native as UserMessage), lhContext) : (native as Message));
+		out.push(role === "user" ? withModelContext(expandUserCitations(native as UserMessage), lhContext)
+			: role === "toolResult" ? withResultContext(native as ToolResultMessage, lhContext) : (native as Message));
 		// Repair unanswered calls from completed generations, not calls in
 		// failed generations. Pi filters error/aborted assistants itself;
 		// adding results for their unexecuted calls would leave orphans.

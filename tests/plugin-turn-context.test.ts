@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { newUserMessage, toLlmMessages, withTurnContext, type LhMessage } from "../src/core/native-messages.ts";
+import { newUserMessage, toLlmMessages, withAnswerContext, withTurnContext, type LhMessage } from "../src/core/native-messages.ts";
 import { gatherTurnContext, TURN_CONTEXT_OPERATION } from "../src/server/plugin-turn-context.ts";
 
 type Handler = (input: unknown) => unknown;
@@ -21,7 +21,7 @@ function host(plugins: Record<string, { name?: string; enabled?: boolean; status
 		},
 	};
 }
-const input = { chatId: "chat_1", agent: "teacher" as const, text: "Why was that wrong?" };
+const input = { chatId: "chat_1", agent: "teacher" as const, kind: "message" as const, text: "Why was that wrong?" };
 
 test("background from every active plugin is labelled with its source; silent, missing and failing plugins add nothing", async () => {
 	const plugins = host({
@@ -91,4 +91,33 @@ test("a message sent into an open question carries no background, whatever was g
 	assert.equal(withTurnContext([message], "note", [quiz])[0], message);
 	const answered = { id: "r1", role: "toolResult", toolCallId: "call-1", toolName: "quiz", isError: false, timestamp: 2, content: [{ type: "text", text: "answered" }], details: { answers: [{ label: "a", index: 0 }] } } as unknown as LhMessage;
 	assert.equal(withTurnContext([message], "note", [quiz, answered])[0]!.lhContext, "note");
+});
+
+test("an answer asks the plugins although it has no text, and its background rides the result of the answer that wakes the turn", async () => {
+	const plugins = host({ japanese: { name: "Japanese", handler: () => "A new sitting begins." } });
+	const answered = { chatId: "chat_1", agent: "teacher" as const, kind: "answer" as const, text: "" };
+	assert.match((await gatherTurnContext(plugins, answered))!, /A new sitting begins\.$/);
+	assert.deepEqual(plugins.calls[0]!.input, answered);
+
+	const call = (id: string) => ({ type: "toolCall", id, name: "quiz", arguments: { question: "q", options: [{ label: "a" }], correctAnswer: "a", explanation: "" } });
+	const asks = (...ids: string[]) => ({
+		id: `a_${ids.join("_")}`, role: "assistant", api: "faux", provider: "faux", model: "faux", timestamp: 1, stopReason: "toolUse",
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		content: ids.map(call),
+	}) as unknown as LhMessage;
+	const result = (id: string) => ({ id: `r_${id}`, role: "toolResult", toolCallId: id, toolName: "quiz", isError: false, timestamp: 2, content: [{ type: "text", text: "answered" }], details: { answers: [{ label: "a", index: 0 }] } }) as unknown as LhMessage;
+
+	const [stored] = withAnswerContext([result("call-1")], "note", [asks("call-1")]);
+	assert.equal(stored!.lhContext, "note");
+	assert.equal(withAnswerContext([result("call-1")], undefined, [asks("call-1")])[0]!.lhContext, undefined);
+	// Two questions asked together: the first answer wakes no turn and carries nothing; the last one does.
+	assert.equal(withAnswerContext([result("call-1")], "note", [asks("call-1", "call-2")])[0]!.lhContext, undefined);
+	assert.equal(withAnswerContext([result("call-2")], "note", [asks("call-1", "call-2"), result("call-1")])[0]!.lhContext, "note");
+
+	// On the wire it is one more block of the result: no message comes between question and answer.
+	const wire = toLlmMessages([asks("call-1"), stored] as unknown as AgentMessage[]);
+	assert.deepEqual(wire.map(message => message.role), ["assistant", "toolResult"]);
+	assert.deepEqual(wire[1]!.content, [{ type: "text", text: "answered" }, { type: "text", text: "note" }]);
+	assert.equal("lhContext" in wire[1]!, false);
+	assert.deepEqual(toLlmMessages([asks("call-1"), result("call-1")] as unknown as AgentMessage[])[1]!.content, [{ type: "text", text: "answered" }]);
 });
