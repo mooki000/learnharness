@@ -64,6 +64,9 @@ import {
 } from "./transport.ts";
 
 const DETACH_GRACE_MS = 3_500;
+/** How long a delegated tutor turn is followed before the call answers without it. */
+const TURN_FOLLOW_MAX_MS = 10 * 60_000;
+const TURN_SETTLE_POLL_MS = 50;
 const HEARTBEAT_MS = 15_000;
 
 export class LiveSessionError extends Error {
@@ -96,6 +99,8 @@ export interface LiveSessionDeps {
 	steerChat: (chatId: string, text: string) => Promise<"accepted" | "settled" | "stale">;
 	isRunning: (chatId: string) => boolean;
 	getRunningTurn: (chatId: string) => { subscribe(): ReadableStream<Uint8Array> } | undefined;
+	/** How long a delegated turn is followed; tests shorten it. */
+	turnFollowMaxMs?: number;
 	getEndpoint: () => LiveEndpointConfig | undefined;
 	refreshCodex: () => Promise<void>;
 	isCodexConnected: () => boolean;
@@ -394,6 +399,24 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 		emitTranscript(session, role, merged, true);
 	}
 
+	/**
+	 * Follows the chat's running turn to its end. The chat POST only acknowledges that a turn
+	 * was accepted (it stopped carrying the turn's stream in upstream's "connection diet"), so
+	 * a delegated turn is still running when `runChatInput` returns. Without this the call read
+	 * out a placeholder ("Done.") seconds after the learner spoke and the live model made up
+	 * the rest. The turn's handle is unregistered last, after its messages are saved, so the
+	 * record is complete once the handle is gone.
+	 */
+	async function followRunningTurn(chatId: string, onCommentary: (text: string) => void, maxMs = deps.turnFollowMaxMs ?? TURN_FOLLOW_MAX_MS) {
+		const deadline = Date.now() + maxMs;
+		for (let handle = deps.getRunningTurn(chatId); handle && Date.now() < deadline; handle = deps.getRunningTurn(chatId)) {
+			await consumeTurnSse(handle.subscribe(), onCommentary).catch(() => { /* the record below is what counts */ });
+			while (deps.getRunningTurn(chatId) === handle && Date.now() < deadline) {
+				await new Promise((resolve) => setTimeout(resolve, TURN_SETTLE_POLL_MS));
+			}
+		}
+	}
+
 	async function sendDelegationText(session: ManagedLiveSession, delegationItemId: string, text: string, channel?: "commentary") {
 		if (session.ended || !session.transport) return;
 		const chunks = chunkUtf8(text);
@@ -460,10 +483,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 				const steered = await deps.steerChat(session.chatId, text);
 				if (steered === "accepted") {
 					logLiveDiagnostic(`[live] delegation (${session.chatId}): route=steer`);
-					const handle = deps.getRunningTurn(session.chatId);
-					if (handle) {
-						await consumeTurnSse(handle.subscribe(), sendCommentary);
-					}
+					await followRunningTurn(session.chatId, sendCommentary);
 					const after = deps.getChat(session.chatId);
 					const newMessages = after ? after.messages.slice(beforeCount) : [];
 					const summary = extractTurnSpokenSummary(newMessages);
@@ -532,6 +552,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 			if (response.body) {
 				await consumeTurnSse(response.body, sendCommentary);
 			}
+			await followRunningTurn(session.chatId, sendCommentary);
 
 			const after = deps.getChat(session.chatId);
 			const newMessages = after ? after.messages.slice(beforeCount) : [];

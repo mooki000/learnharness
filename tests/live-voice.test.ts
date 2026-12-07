@@ -402,6 +402,105 @@ test("createLiveSessionManager bridges delegation.created into tutor turns and s
 	assert.equal(manager.activeLiveId("chat_jp"), undefined);
 });
 
+test("a delegated turn that the chat POST only acknowledges is followed to its end before the reply is read out", async () => {
+	// Production: the POST answers { ok: true } at once and the turn runs on in the background.
+	const chatMessages: LhMessage[] = [];
+	const sentFrames: object[] = [];
+	const finalSent = Promise.withResolvers<void>();
+	let emitWire!: (event: LiveWireEvent) => void;
+	let running: { subscribe(): ReadableStream<Uint8Array> } | undefined;
+	let subscriptions = 0;
+	const encoder = new TextEncoder();
+
+	const manager = createLiveSessionManager({
+		getChat: (id) => id === "chat_jp" ? { id, title: "Japanese", kind: "teach", messages: [...chatMessages] } : null,
+		runChatInput: async () => {
+			const commentary = assistantMessage([{ type: "toolCall", id: "c1", name: "send_to_user", arguments: { message: "はい、食べます。 Now say it in the past." } }], "toolUse");
+			const closing = assistantMessage([{ type: "text", text: "Say it aloud when you are ready." }], "stop");
+			const handle = {
+				subscribe: () => {
+					subscriptions += 1;
+					return new ReadableStream<Uint8Array>({
+						start(controller) {
+							setTimeout(() => {
+								controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "message_end", message: commentary })}\n\n`));
+								controller.close();
+								// The messages are saved, and the handle unregistered, only after the stream has ended.
+								setTimeout(() => { chatMessages.push(commentary, closing); running = undefined; }, 120);
+							}, 30);
+						},
+					});
+				},
+			};
+			running = handle;
+			return Response.json({ ok: true });
+		},
+		steerChat: async () => "settled",
+		isRunning: () => false,
+		getRunningTurn: () => running,
+		getEndpoint: () => undefined,
+		refreshCodex: async () => {},
+		isCodexConnected: () => true,
+		leaseCodexAuth: async () => ({ accessToken: FAKE_JWT, accountId: "acct_live_123" }),
+		watchCodexAbort: () => ({ controller: new AbortController(), release: () => {} }),
+		createTransport: (options) => {
+			emitWire = options.onEvent;
+			return {
+				sdpAnswer: "v=0\r\ns=ok\r\n",
+				connect: async () => {},
+				send: async (payload) => {
+					sentFrames.push(payload);
+					if (!("channel" in payload)) finalSent.resolve();
+				},
+				close: async () => {},
+			};
+		},
+		detachGraceMs: 50,
+	});
+	await manager.start({ chatId: "chat_jp", sdpOffer: "v=0\r\n" });
+	emitWire({ type: "delegation.created", item: { type: "delegation", target: "client", id: "del_1", content: [{ type: "input_text", text: "猫は魚を食べますか" }] } });
+	await finalSent.promise;
+
+	assert.equal(subscriptions, 1);
+	assert.deepEqual(sentFrames.at(-1), {
+		type: "delegation.context.append",
+		delegation_item_id: "del_1",
+		content: [{ type: "input_text", text: '"Agent Final Message":\n\nはい、食べます。 Now say it in the past.\n\nSay it aloud when you are ready.' }],
+	}, "the tutor's whole reply, not a placeholder sent before the turn had finished");
+	assert.deepEqual(sentFrames.filter((frame) => "channel" in frame).map((frame) => (frame as { content: { text: string }[] }).content[0]!.text), ["はい、食べます。 Now say it in the past."], "what the tutor said on the way is passed on as commentary");
+	await manager.stop("chat_jp");
+});
+
+test("a delegated turn that never settles stops being followed, and the call still answers", async () => {
+	const sentFrames: object[] = [];
+	const finalSent = Promise.withResolvers<void>();
+	let emitWire!: (event: LiveWireEvent) => void;
+	const stuck = { subscribe: () => new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } }) };
+	const manager = createLiveSessionManager({
+		getChat: (id) => id === "chat_jp" ? { id, title: "Japanese", kind: "teach", messages: [] } : null,
+		runChatInput: async () => Response.json({ ok: true }),
+		steerChat: async () => "settled",
+		isRunning: () => false,
+		getRunningTurn: () => stuck,
+		turnFollowMaxMs: 150,
+		getEndpoint: () => undefined,
+		refreshCodex: async () => {},
+		isCodexConnected: () => true,
+		leaseCodexAuth: async () => ({ accessToken: FAKE_JWT, accountId: "acct_live_123" }),
+		watchCodexAbort: () => ({ controller: new AbortController(), release: () => {} }),
+		createTransport: (options) => {
+			emitWire = options.onEvent;
+			return { sdpAnswer: "v=0\r\ns=ok\r\n", connect: async () => {}, send: async (payload) => { sentFrames.push(payload); finalSent.resolve(); }, close: async () => {} };
+		},
+		detachGraceMs: 50,
+	});
+	await manager.start({ chatId: "chat_jp", sdpOffer: "v=0\r\n" });
+	emitWire({ type: "delegation.created", item: { type: "delegation", target: "client", id: "del_1", content: [{ type: "input_text", text: "こんにちは" }] } });
+	await finalSent.promise;
+	assert.deepEqual(sentFrames.at(-1), { type: "delegation.context.append", delegation_item_id: "del_1", content: [{ type: "input_text", text: '"Agent Final Message":\n\nDone.' }] });
+	await manager.stop("chat_jp");
+});
+
 test("extractLiveSessionContext captures plan progress, recent turns, and active prompt without leaking answers", () => {
 	const tree: PlanTree = {
 		version: 1,
