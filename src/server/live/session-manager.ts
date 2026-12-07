@@ -67,6 +67,7 @@ const DETACH_GRACE_MS = 3_500;
 /** How long a delegated tutor turn is followed before the call answers without it. */
 const TURN_FOLLOW_MAX_MS = 10 * 60_000;
 const TURN_SETTLE_POLL_MS = 50;
+const STILL_WORKING_MESSAGE = "The tutor is still working on this. Its answer will appear on screen.";
 const HEARTBEAT_MS = 15_000;
 
 export class LiveSessionError extends Error {
@@ -153,13 +154,20 @@ interface ManagedLiveSession {
 	stop: (error?: string) => Promise<void>;
 }
 
+/** Reads a turn's stream to its end, or until `signal` aborts: a stream that stays open
+ *  without sending anything must not hold the caller for ever. */
 async function consumeTurnSse(
 	stream: ReadableStream<Uint8Array>,
 	onCommentary: (text: string) => void,
+	signal?: AbortSignal,
 ): Promise<void> {
 	const reader = stream.getReader();
 	const decoder = new TextDecoder();
 	let buffer = "";
+	// Cancelling makes the pending read resolve as done.
+	const stop = () => { void reader.cancel().catch(() => {}); };
+	if (signal?.aborted) stop();
+	else signal?.addEventListener("abort", stop, { once: true });
 	try {
 		while (true) {
 			const { done, value } = await reader.read();
@@ -189,6 +197,7 @@ async function consumeTurnSse(
 			}
 		}
 	} finally {
+		signal?.removeEventListener("abort", stop);
 		reader.releaseLock();
 	}
 }
@@ -406,15 +415,25 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 	 * out a placeholder ("Done.") seconds after the learner spoke and the live model made up
 	 * the rest. The turn's handle is unregistered last, after its messages are saved, so the
 	 * record is complete once the handle is gone.
+	 *
+	 * Bounded as a whole: reading the stream and waiting for the handle both stop at the
+	 * deadline, so a turn that hangs, or a stream that stays open and silent, cannot hold the
+	 * call. Returns whether the turn settled in time.
 	 */
-	async function followRunningTurn(chatId: string, onCommentary: (text: string) => void, maxMs = deps.turnFollowMaxMs ?? TURN_FOLLOW_MAX_MS) {
+	async function followRunningTurn(chatId: string, onCommentary: (text: string) => void, maxMs = deps.turnFollowMaxMs ?? TURN_FOLLOW_MAX_MS): Promise<boolean> {
 		const deadline = Date.now() + maxMs;
-		for (let handle = deps.getRunningTurn(chatId); handle && Date.now() < deadline; handle = deps.getRunningTurn(chatId)) {
-			await consumeTurnSse(handle.subscribe(), onCommentary).catch(() => { /* the record below is what counts */ });
-			while (deps.getRunningTurn(chatId) === handle && Date.now() < deadline) {
-				await new Promise((resolve) => setTimeout(resolve, TURN_SETTLE_POLL_MS));
+		const expired = new AbortController();
+		const timer = setTimeout(() => expired.abort(), maxMs);
+		try {
+			for (let handle = deps.getRunningTurn(chatId); handle; handle = deps.getRunningTurn(chatId)) {
+				await consumeTurnSse(handle.subscribe(), onCommentary, expired.signal).catch(() => { /* the record below is what counts */ });
+				while (deps.getRunningTurn(chatId) === handle && Date.now() < deadline) {
+					await new Promise((resolve) => setTimeout(resolve, TURN_SETTLE_POLL_MS));
+				}
+				if (Date.now() >= deadline) return deps.getRunningTurn(chatId) === undefined;
 			}
-		}
+			return true;
+		} finally { clearTimeout(timer); }
 	}
 
 	async function sendDelegationText(session: ManagedLiveSession, delegationItemId: string, text: string, channel?: "commentary") {
@@ -552,11 +571,12 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 			if (response.body) {
 				await consumeTurnSse(response.body, sendCommentary);
 			}
-			await followRunningTurn(session.chatId, sendCommentary);
+			const settled = await followRunningTurn(session.chatId, sendCommentary);
 
 			const after = deps.getChat(session.chatId);
 			const newMessages = after ? after.messages.slice(beforeCount) : [];
-			const summary = extractTurnSpokenSummary(newMessages) || "Done.";
+			// A turn that is still running has not answered: "Done." would be untrue.
+			const summary = extractTurnSpokenSummary(newMessages) || (settled ? "Done." : STILL_WORKING_MESSAGE);
 			await sendDelegationText(session, delegationItemId, formatAgentFinalMessage(summary));
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "Failed to run the tutor turn.";

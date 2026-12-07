@@ -476,35 +476,60 @@ test("a delegated turn that the chat POST only acknowledges is followed to its e
 	await manager.stop("chat_jp");
 });
 
-test("a delegated turn that never settles stops being followed, and the call still answers", async () => {
-	const sentFrames: object[] = [];
-	const finalSent = Promise.withResolvers<void>();
-	let emitWire!: (event: LiveWireEvent) => void;
-	const stuck = { subscribe: () => new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } }) };
-	const manager = createLiveSessionManager({
-		getChat: (id) => id === "chat_jp" ? { id, title: "Japanese", kind: "teach", messages: [] } : null,
-		runChatInput: async () => Response.json({ ok: true }),
-		steerChat: async () => "settled",
-		isRunning: () => false,
-		getRunningTurn: () => stuck,
-		turnFollowMaxMs: 150,
-		getEndpoint: () => undefined,
-		refreshCodex: async () => {},
-		isCodexConnected: () => true,
-		leaseCodexAuth: async () => ({ accessToken: FAKE_JWT, accountId: "acct_live_123" }),
-		watchCodexAbort: () => ({ controller: new AbortController(), release: () => {} }),
-		createTransport: (options) => {
-			emitWire = options.onEvent;
-			return { sdpAnswer: "v=0\r\ns=ok\r\n", connect: async () => {}, send: async (payload) => { sentFrames.push(payload); finalSent.resolve(); }, close: async () => {} };
-		},
-		detachGraceMs: 50,
+for (const [name, subscribe] of [
+	["whose stream stays open and silent", () => new ReadableStream<Uint8Array>({ start() { /* never sends, never closes */ } })],
+	["whose stream ends but which never settles", () => new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } })],
+] as const) {
+	test(`a delegated turn ${name} stops being followed at the limit, and the call says the tutor is still working`, async () => {
+		const sentFrames: object[] = [];
+		const finalSent = Promise.withResolvers<void>();
+		let emitWire!: (event: LiveWireEvent) => void;
+		let cancelled = 0;
+		const stuck = {
+			subscribe: () => {
+				const stream = subscribe();
+				const getReader = stream.getReader.bind(stream);
+				stream.getReader = ((...args: []) => {
+					const reader = getReader(...args);
+					const cancel = reader.cancel.bind(reader);
+					reader.cancel = (reason?: unknown) => { cancelled += 1; return cancel(reason); };
+					return reader;
+				}) as typeof stream.getReader;
+				return stream;
+			},
+		};
+		const manager = createLiveSessionManager({
+			getChat: (id) => id === "chat_jp" ? { id, title: "Japanese", kind: "teach", messages: [] } : null,
+			runChatInput: async () => Response.json({ ok: true }),
+			steerChat: async () => "settled",
+			isRunning: () => false,
+			getRunningTurn: () => stuck,
+			turnFollowMaxMs: 150,
+			getEndpoint: () => undefined,
+			refreshCodex: async () => {},
+			isCodexConnected: () => true,
+			leaseCodexAuth: async () => ({ accessToken: FAKE_JWT, accountId: "acct_live_123" }),
+			watchCodexAbort: () => ({ controller: new AbortController(), release: () => {} }),
+			createTransport: (options) => {
+				emitWire = options.onEvent;
+				return { sdpAnswer: "v=0\r\ns=ok\r\n", connect: async () => {}, send: async (payload) => { sentFrames.push(payload); finalSent.resolve(); }, close: async () => {} };
+			},
+			detachGraceMs: 50,
+		});
+		await manager.start({ chatId: "chat_jp", sdpOffer: "v=0\r\n" });
+		const started = Date.now();
+		emitWire({ type: "delegation.created", item: { type: "delegation", target: "client", id: "del_1", content: [{ type: "input_text", text: "こんにちは" }] } });
+		// Without a bound on the reader itself the silent stream never lets go: fail fast instead of hanging the suite.
+		let giveUp!: NodeJS.Timeout;
+		const answered = await Promise.race([finalSent.promise.then(() => true), new Promise<boolean>((resolve) => { giveUp = setTimeout(() => resolve(false), 3000); })]);
+		clearTimeout(giveUp);
+		assert.equal(answered, true, "the call answered instead of waiting for ever");
+		assert.ok(Date.now() - started < 1500, "at about the limit, not later");
+		assert.deepEqual(sentFrames.at(-1), { type: "delegation.context.append", delegation_item_id: "del_1", content: [{ type: "input_text", text: '"Agent Final Message":\n\nThe tutor is still working on this. Its answer will appear on screen.' }] });
+		if (name.includes("silent")) assert.equal(cancelled, 1, "the open stream was let go of");
+		await manager.stop("chat_jp");
 	});
-	await manager.start({ chatId: "chat_jp", sdpOffer: "v=0\r\n" });
-	emitWire({ type: "delegation.created", item: { type: "delegation", target: "client", id: "del_1", content: [{ type: "input_text", text: "こんにちは" }] } });
-	await finalSent.promise;
-	assert.deepEqual(sentFrames.at(-1), { type: "delegation.context.append", delegation_item_id: "del_1", content: [{ type: "input_text", text: '"Agent Final Message":\n\nDone.' }] });
-	await manager.stop("chat_jp");
-});
+}
 
 test("extractLiveSessionContext captures plan progress, recent turns, and active prompt without leaking answers", () => {
 	const tree: PlanTree = {
