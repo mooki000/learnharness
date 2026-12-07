@@ -436,6 +436,18 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 		} finally { clearTimeout(timer); }
 	}
 
+	/**
+	 * What a delegation is answered with once its turn has been followed: what the tutor wrote
+	 * since the delegation began; when that is nothing, whether the turn finished. Every
+	 * delegation gets an answer, because the live call waits for one: a steered turn that
+	 * stalls or writes nothing must not leave it waiting. A turn that is still running has
+	 * not answered, so "Done." would be untrue there.
+	 */
+	function followedTurnReply(chatId: string, beforeCount: number, settled: boolean): string {
+		const after = deps.getChat(chatId);
+		return extractTurnSpokenSummary(after ? after.messages.slice(beforeCount) : []) || (settled ? "Done." : STILL_WORKING_MESSAGE);
+	}
+
 	async function sendDelegationText(session: ManagedLiveSession, delegationItemId: string, text: string, channel?: "commentary") {
 		if (session.ended || !session.transport) return;
 		const chunks = chunkUtf8(text);
@@ -502,13 +514,8 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 				const steered = await deps.steerChat(session.chatId, text);
 				if (steered === "accepted") {
 					logLiveDiagnostic(`[live] delegation (${session.chatId}): route=steer`);
-					await followRunningTurn(session.chatId, sendCommentary);
-					const after = deps.getChat(session.chatId);
-					const newMessages = after ? after.messages.slice(beforeCount) : [];
-					const summary = extractTurnSpokenSummary(newMessages);
-					if (summary) {
-						await sendDelegationText(session, delegationItemId, formatAgentFinalMessage(summary));
-					}
+					const settled = await followRunningTurn(session.chatId, sendCommentary);
+					await sendDelegationText(session, delegationItemId, formatAgentFinalMessage(followedTurnReply(session.chatId, beforeCount, settled)));
 					return;
 				}
 			}
@@ -572,12 +579,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 				await consumeTurnSse(response.body, sendCommentary);
 			}
 			const settled = await followRunningTurn(session.chatId, sendCommentary);
-
-			const after = deps.getChat(session.chatId);
-			const newMessages = after ? after.messages.slice(beforeCount) : [];
-			// A turn that is still running has not answered: "Done." would be untrue.
-			const summary = extractTurnSpokenSummary(newMessages) || (settled ? "Done." : STILL_WORKING_MESSAGE);
-			await sendDelegationText(session, delegationItemId, formatAgentFinalMessage(summary));
+			await sendDelegationText(session, delegationItemId, formatAgentFinalMessage(followedTurnReply(session.chatId, beforeCount, settled)));
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "Failed to run the tutor turn.";
 			await sendDelegationText(session, delegationItemId, formatAgentFinalMessage(message)).catch(() => {});

@@ -531,6 +531,60 @@ for (const [name, subscribe] of [
 	});
 }
 
+for (const [name, turn, expected] of [
+	["stalls", "stalled", "The tutor is still working on this. Its answer will appear on screen."],
+	["ends without writing anything", "empty", "Done."],
+	["ends with the tutor's reply", "reply", "はい、そうです。"],
+] as const) {
+	test(`a spoken turn steered into a running turn that ${name} is still answered`, async () => {
+		// The learner speaks while the tutor is busy: the words are steered into the running turn.
+		const chatMessages: LhMessage[] = [];
+		const sentFrames: object[] = [];
+		const finalSent = Promise.withResolvers<void>();
+		let emitWire!: (event: LiveWireEvent) => void;
+		let running: { subscribe(): ReadableStream<Uint8Array> } | undefined = {
+			subscribe: () => new ReadableStream<Uint8Array>({
+				start(controller) {
+					if (turn === "stalled") return; // open and silent, and never unregistered
+					setTimeout(() => {
+						controller.close();
+						if (turn === "reply") chatMessages.push(assistantMessage([{ type: "toolCall", id: "c1", name: "send_to_user", arguments: { message: "はい、そうです。" } }], "stop"));
+						running = undefined;
+					}, 30);
+				},
+			}),
+		};
+		const steered: string[] = [];
+		const manager = createLiveSessionManager({
+			getChat: (id) => id === "chat_jp" ? { id, title: "Japanese", kind: "teach", messages: [...chatMessages] } : null,
+			runChatInput: async () => { throw new Error("a steered turn starts no turn of its own"); },
+			steerChat: async (_chatId, text) => { steered.push(text); return "accepted"; },
+			isRunning: () => true,
+			getRunningTurn: () => running,
+			turnFollowMaxMs: 150,
+			getEndpoint: () => undefined,
+			refreshCodex: async () => {},
+			isCodexConnected: () => true,
+			leaseCodexAuth: async () => ({ accessToken: FAKE_JWT, accountId: "acct_live_123" }),
+			watchCodexAbort: () => ({ controller: new AbortController(), release: () => {} }),
+			createTransport: (options) => {
+				emitWire = options.onEvent;
+				return { sdpAnswer: "v=0\r\ns=ok\r\n", connect: async () => {}, send: async (payload) => { sentFrames.push(payload); finalSent.resolve(); }, close: async () => {} };
+			},
+			detachGraceMs: 50,
+		});
+		await manager.start({ chatId: "chat_jp", sdpOffer: "v=0\r\n" });
+		emitWire({ type: "delegation.created", item: { type: "delegation", target: "client", id: "del_1", content: [{ type: "input_text", text: "これでいいですか" }] } });
+		let giveUp!: NodeJS.Timeout;
+		const answered = await Promise.race([finalSent.promise.then(() => true), new Promise<boolean>((resolve) => { giveUp = setTimeout(() => resolve(false), 3000); })]);
+		clearTimeout(giveUp);
+		assert.equal(answered, true, "the call was answered instead of being left waiting");
+		assert.deepEqual(steered, ["これでいいですか"]);
+		assert.deepEqual(sentFrames, [{ type: "delegation.context.append", delegation_item_id: "del_1", content: [{ type: "input_text", text: `"Agent Final Message":\n\n${expected}` }] }]);
+		await manager.stop("chat_jp");
+	});
+}
+
 test("extractLiveSessionContext captures plan progress, recent turns, and active prompt without leaking answers", () => {
 	const tree: PlanTree = {
 		version: 1,
