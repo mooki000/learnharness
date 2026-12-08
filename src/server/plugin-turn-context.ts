@@ -16,6 +16,10 @@
  * Input that was spoken in Live Voice carries `live: true` in what the plugin is asked, so a
  * plugin can tell a spoken turn from a typed one. It is not stored with the message.
  *
+ * For an answer the plugin is also told what was answered (`answer`), so its background can
+ * be about that answer, for example what it remembers of the same mistake. The answer is not
+ * in the session record yet when the plugin is asked.
+ *
  * A plugin without the operation, one that fails, and one slower than the limit all add
  * nothing: a lesson never waits on, or breaks because of, a plugin's background.
  */
@@ -34,6 +38,10 @@ export interface TurnContextInput {
 	text: string;
 	/** Present, and true, only when the input was spoken in Live Voice (a delegated spoken turn). Absent for typed turns. */
 	live?: true;
+	/** Only for an answer: what the learner answered, as the app received it, without image
+	 *  bytes. A core question gives its graded answer (`questionText`, `answers`, `correct`,
+	 *  `dontKnow`, `text`); a plugin question gives its own answer value. */
+	answer?: unknown;
 }
 interface TurnContextHost {
 	list(): Pick<PluginInfo, "id" | "manifest" | "enabled" | "status">[];

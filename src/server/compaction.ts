@@ -170,10 +170,26 @@ export function effectiveThresholdTokens(settingTokens: number | undefined, cont
  *  CUT-HONORED projection (never the dropped span) plus the additive
  *  prompt term the anchor would have covered. Supplying a model opts into
  *  reasoning-aware estimates; the service supplies it only when enabled. */
-export function projectedContextTokens(messages: readonly LhMessage[], systemPromptTokens: number, model?: PiEngine["model"]): number {
+export function projectedContextTokens(messages: readonly LhMessage[], systemPromptTokens: number, model?: PiEngine["model"], density = 1): number {
 	const est = estimateContextTokens(messages, model);
-	if (est.lastUsageIndex !== null) return est.tokens;
-	return estimateTokens(toLlmMessages(messages as readonly AgentMessage[]) as unknown as readonly LhMessage[], model) + systemPromptTokens;
+	// FORK: only what the provider has not counted yet is scaled (see estimateDensity).
+	if (est.lastUsageIndex !== null) return est.usageTokens + Math.ceil(est.trailingTokens * density);
+	const unanchored = estimateTokens(toLlmMessages(messages as readonly AgentMessage[]) as unknown as readonly LhMessage[], model) + systemPromptTokens;
+	// Right after a compaction the upstream estimate stands: scaling it could cross a small
+	// threshold again before the next reply gives a real count. A session with no reply yet
+	// has nothing but the estimate, so there it is scaled.
+	return messages.some((message) => message.role === "assistant") ? unanchored : Math.ceil(unanchored * density);
+}
+
+/** FORK: how many times denser than four characters a token the request model's tokenizer
+ *  is for text the provider has not counted yet. The estimate above assumes four characters
+ *  a token. Claude's current tokenizer gave 3.2 for plain English words and under 2 for
+ *  lesson text with JSON and Japanese (measured 2026-12-08: a message estimated at 404k
+ *  tokens was billed as 517k). With a threshold near a large window that gap decides
+ *  whether a long paste is summarised first or overflows, so it is counted double there.
+ *  Other tokenizers keep the upstream estimate. */
+export function estimateDensity(model: { api?: string } | undefined): number {
+	return model?.api === "anthropic-messages" ? 2 : 1;
 }
 
 // ─── the compaction run ─────────────────────────────────────────────────────
@@ -193,7 +209,7 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 	if (!record) return;
 	const messages = record.messages;
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
-	const tokensBefore = projectedContextTokens(deps.projectMessages?.(record) ?? messages, deps.systemPromptTokens, model);
+	const tokensBefore = projectedContextTokens(deps.projectMessages?.(record) ?? messages, deps.systemPromptTokens, model, estimateDensity(deps.engine.model));
 	if (tokensBefore <= deps.thresholdTokens) return; // settled beneath while we waited
 
 	const cut = compactionCutIndex(messages, undefined, model);
@@ -323,7 +339,7 @@ export async function ensureCompacted(deps: CompactionDeps, chatId: string): Pro
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
-	if (projectedContextTokens(deps.projectMessages?.(record) ?? record.messages, deps.systemPromptTokens, model) <= deps.thresholdTokens) return;
+	if (projectedContextTokens(deps.projectMessages?.(record) ?? record.messages, deps.systemPromptTokens, model, estimateDensity(deps.engine.model)) <= deps.thresholdTokens) return;
 	const admitted = state().inFlight.get(chatId);
 	if (admitted) {
 		await admitted;
@@ -352,7 +368,7 @@ export function kickCompaction(buildDeps: () => CompactionDeps | null, chatId: s
 	if (!deps || deps.canStart?.() === false) return;
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
-	if (projectedContextTokens(record.messages, deps.systemPromptTokens, deps.includeReasoning ? deps.engine.model : undefined) <= deps.thresholdTokens) return;
+	if (projectedContextTokens(record.messages, deps.systemPromptTokens, deps.includeReasoning ? deps.engine.model : undefined, estimateDensity(deps.engine.model)) <= deps.thresholdTokens) return;
 	const run = compact(deps, chatId);
 	state().inFlight.set(chatId, run);
 	void run.finally(() => {

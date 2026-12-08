@@ -29,6 +29,7 @@ const {
 	awaitCompaction,
 	compactionInFlight,
 	effectiveThresholdTokens,
+	estimateDensity,
 	projectedContextTokens,
 } = await import("../src/server/compaction.ts");
 import type { CompactionDeps } from "../src/server/compaction.ts";
@@ -412,6 +413,24 @@ describe("the compaction service", () => {
 			assert.equal(projectedContextTokens([assistant], 100, estimateModel), 60_000);
 			assert.equal(projectedContextTokens([assistant, cargo], 100, estimateModel), 70_000, "do not add output/reasoning/ciphertext again to already-counted usage");
 		}
+	});
+
+	// FORK: a tokenizer denser than four characters a token.
+	it("counts text the provider has not seen yet double for Claude, and leaves counted usage and a fresh compaction alone", () => {
+		const claude = { provider: "anthropic", api: "anthropic-messages", id: "dense" } as CompactionDeps["engine"]["model"];
+		assert.deepEqual([estimateDensity(claude), estimateDensity({ api: "openai-responses" }), estimateDensity(undefined)], [2, 1, 1]);
+		const assistant = { ...fauxAssistantMessage("answer"), id: "anchor-dense", usage: { input: 50_000, output: 10_000, cacheRead: 0, cacheWrite: 0, totalTokens: 60_000 } } as LhMessage;
+		const paste = newUserMessage("s".repeat(40_000));
+		// The provider's own count is never scaled; only the paste after it is.
+		assert.equal(projectedContextTokens([assistant], 100, undefined, estimateDensity(claude)), 60_000);
+		assert.equal(projectedContextTokens([assistant, paste], 100, undefined, estimateDensity(claude)), 80_000);
+		// A session with no reply yet has only the estimate: message and prompt both count double.
+		assert.equal(projectedContextTokens([paste], 100, undefined, 2), 20_200);
+		assert.equal(projectedContextTokens([paste], 100), 10_100, "the upstream estimate is the default");
+		// Right after a compaction (the old count no longer describes the next request) the upstream estimate stands.
+		const summary = newCompactionMarker("what happened", { firstKeptMessageId: paste.id, tokensBefore: 60_000, at: "fixture" });
+		const compacted = [assistant, summary, paste] as LhMessage[];
+		assert.equal(projectedContextTokens(compacted, 100, undefined, 2), projectedContextTokens(compacted, 100));
 	});
 
 	for (const eligibility of ["eligible", "background disabled", "under threshold"] as const) {

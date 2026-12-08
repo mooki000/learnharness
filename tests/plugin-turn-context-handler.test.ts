@@ -60,6 +60,7 @@ test("a normal learner message stores the gathered background and the model rece
 	assert.equal(stored.content, "Why was that wrong?");
 	assert.match(wireText, /Why was that wrong\?.*\[Background\] confuses で and に/);
 	assert.deepEqual(queries.map(query => [query.agent, query.text]), [["prober", "Why was that wrong?"]]);
+	assert.equal("answer" in queries[0]!, false, "a typed message carries no answer");
 });
 
 test("a question that opens while the background is being gathered keeps it off the message", async () => {
@@ -105,6 +106,8 @@ test("an answer stores the gathered background on its result and the model recei
 	const { stored } = await answered(async query => { queries.push(query); return "[Background] a new sitting begins"; });
 
 	assert.deepEqual(queries.map(query => [query.kind, query.text, query.agent]), [["answer", "", "prober"]]);
+	// The plugin is told what was answered, so its background can be about that answer.
+	assert.deepEqual(queries[0]!.answer, { kind: "quiz", questionText: "q", dontKnow: false, answers: [{ label: "a", index: 0 }], correct: true });
 	assert.equal(stored.lhContext, "[Background] a new sitting begins");
 	assert.doesNotMatch(JSON.stringify(stored.content), /a new sitting begins/, "the record keeps the answer as it was given");
 	const wire = sent[0]!.messages.find(message => message.role === "toolResult")!;

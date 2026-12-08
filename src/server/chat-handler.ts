@@ -35,6 +35,7 @@ import { providerEventNote } from "../agent/provider-events.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { getPluginAgentContributions, getPluginHost } from "./plugins.ts";
 import { gatherTurnContext, type TurnContextInput } from "./plugin-turn-context.ts";
+import type { QuestionAnswerData } from "../core/question-core.ts";
 import { preparePluginQuestionSubmission, reconcilePluginQuestionCompatibility, type QuestionTypeResolver } from "./plugin-questions.ts";
 import { searchAvailable, searchProvider } from "./search.ts";
 import { prepareSubmissionImages, prepareSubmissionImageChannels, prepareProblemSubmissionImageChannels, submissionImagePolicyKey } from "./submission-images.ts";
@@ -59,7 +60,7 @@ import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-ser
 import { hasProbeDone, hasUnresolvedQuestion, pendingPluginQuestionOf, pluginQuestionCallsOf, questionCallsOf, withAnswerContext, withTurnContext } from "../core/native-messages.ts";
 import { samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
 import { composeInstructions } from "../agent/teacher-agent.ts";
-import { ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedContextTokens, compactionInFlight } from "./compaction.ts";
+import { ensureCompacted, kickCompaction, effectiveThresholdTokens, estimateDensity, projectedContextTokens, compactionInFlight } from "./compaction.ts";
 import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
@@ -405,7 +406,7 @@ export async function handleChatInput(
 		const reportHistory = saved.length ? [...saved, ...live.filter((message) => !savedIds.has(message.id))] : live;
 		const window = sideContextWindow(reportHistory, conversationEngine.model, contextWindow, input.type === "retry");
 		const budget = window === undefined ? thresholdTokens : Math.max(1, window - Math.min(COMPACTION_RESERVE_TOKENS, conversationEngine.model.maxTokens));
-		return projectedContextTokens(live, systemPromptTokens, estimateModel) <= budget;
+		return projectedContextTokens(live, systemPromptTokens, estimateModel, estimateDensity(conversationEngine.model)) <= budget;
 	};
 	const sideBudgetError = () => new Error(SIDE_CONTEXT_BUDGET_ERROR);
 	const beforeCompaction = record.messages;
@@ -468,12 +469,15 @@ export async function handleChatInput(
 	// record decides again where the note is attached (withTurnContext, withAnswerContext).
 	let turnContext: string | undefined;
 	const answering = input.type === "answer" || input.type === "plugin-question-answer";
+	// What a plugin is told of a core answer: its fields without the image bytes.
+	const withoutImages = ({ images: _images, ...fields }: QuestionAnswerData) => fields;
 	if (gatherContext && (answering || (input.type === "text" && !hasUnresolvedQuestion(record.messages)))) {
 		try {
 			turnContext = await gatherContext({
 				chatId, kind: answering ? "answer" : "message", text: input.type === "text" ? input.text : "",
 				agent: record.kind === "practice" ? "practice" : hasProbeDone(record.messages) ? "teacher" : "prober",
 				...(options.live ? { live: true as const } : {}),
+				...(input.type === "plugin-question-answer" ? { answer: input.answer } : input.type === "answer" ? { answer: withoutImages(input.answer) } : {}),
 			});
 		} catch (error) { console.error("[plugins] Turn context unavailable:", error); }
 	}
