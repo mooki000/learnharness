@@ -202,7 +202,8 @@ test("request-too-large errors are actionable without echoing provider details",
 
 test("an unrecognised failure is logged without the provider's text", () => {
 	const provider = chatGPTFailureForLog('400 {"error":{"code":"usage_limit_reached","message":"private scratch lesson","token":"scratch-oauth-only-0123456789abcdef"}}', true);
-	assert.equal(provider, "provider error; status 400; codes usage_limit_reached; 125 characters");
+	assert.equal(provider, "provider error; status 400; 125 characters; · error · usage_limit_reached · token · only ·");
+	assert.equal(chatGPTFailureForLog("The usage limit has been reached for Mooki's plan. Try again in 3 hours.", true), "provider error; 72 characters; the usage limit has been reached for · plan · try again in · hours ·");
 	assert.equal(chatGPTFailureForLog("Sign-in for someone@example.com failed with 0123456789abcdef0123456789abcdef", false), "Sign-in for … failed with …");
 });
 

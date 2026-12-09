@@ -26,15 +26,24 @@ export function chatGPTStreamError(message: string): string {
 }
 const UNRECOGNISED = "ChatGPT request failed. Check your connection and ChatGPT usage, then retry. No API-key fallback was used.";
 
+/** Words an error is made of. A provider's message is logged as these words only, in order, with
+ * everything else (names, numbers, quoted request text, credentials) shown as "·". */
+const ERROR_WORDS = new Set(("a after again allowed an and api are at auth authentication available bad balance be been billing blocked by can cannot certificate challenge chatgpt client closed cloudflare codex connection content context country credits days deactivated denied deprecated disabled dns effort enabled encrypted error errors exceeded expired failed fetch field for forbidden function gateway has have hours in include input instructions internal invalid is later length limit limits login long many max maximum minutes missing model models must namespace network no not of on only organization out outdated output overloaded param parameter parameters permission plan please priority quota rate reached reasoning region removed request requests required reset response retry seconds server service session should socket store stream summary supported suspended terminated the this tier timed timeout tls to token tokens too tool tools try type unauthorized unavailable unexpected unknown unsupported update upgrade usage using value values verification verify version was when window with workspace you your").split(" "));
+
 /** What the server log may say about a failure no rule above recognised. A provider's error text can
- * echo the request (private lesson text) and credentials, so of it only the HTTP status and code-like
- * words are kept; the app's own refusals are short fixed sentences and are kept, minus addresses and
- * anything long enough to be a credential. */
+ * echo the request (private lesson text) and credentials, so of it only the HTTP status, code-like
+ * words and plain error vocabulary are kept; the app's own refusals are short fixed sentences and are
+ * kept, minus addresses and anything long enough to be a credential. */
 export function chatGPTFailureForLog(message: string, fromProvider: boolean): string {
 	if (!fromProvider) return message.replace(/\S+@\S+/g, "…").replace(/\S{24,}/g, "…").replace(/\s+/g, " ").slice(0, 200) || "(no message)";
 	const status = /\b([1-5]\d\d)\b/.exec(message)?.[1];
-	const codes = [...new Set(message.match(/\b[a-z]+(?:_[a-z0-9]+){1,5}\b/g) ?? [])].slice(0, 4);
-	return ["provider error", status ? `status ${status}` : "", codes.length ? `codes ${codes.join(", ")}` : "", `${message.length} characters`].filter(Boolean).join("; ");
+	const kept: string[] = [];
+	for (const word of message.match(/[A-Za-z_]+[A-Za-z0-9_]*|\S/g)?.slice(0, 80) ?? []) {
+		const lower = word.toLowerCase();
+		const show = ERROR_WORDS.has(lower) || /^[a-z]+(?:_[a-z0-9]+){1,5}$/.test(word) ? lower : "·";
+		if (show !== "·" || kept.at(-1) !== "·") kept.push(show);
+	}
+	return ["provider error", status ? `status ${status}` : "", `${message.length} characters`, kept.join(" ")].filter(Boolean).join("; ");
 }
 
 /** Restrict the body at the final payload seam, even if caller samplingParams add fields. */
