@@ -63,12 +63,21 @@ function isRenderResult(value: unknown, messageCount: number): value is RenderRe
 /** The renderer over HTTP. Rejects on a bad status, a timeout or a malformed answer. */
 export function httpRenderer(baseUrl: string, timeoutMs = RENDER_TIMEOUT_MS): PageRenderer {
 	return async (request) => {
-		const response = await fetch(new URL("/render", baseUrl), {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify(request),
-			signal: AbortSignal.timeout(timeoutMs),
-		});
+		let response: Response;
+		try {
+			response = await fetch(new URL("/render", baseUrl), {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(request),
+				signal: AbortSignal.timeout(timeoutMs),
+			});
+		} catch (error) {
+			if (error instanceof Error && error.name === "TimeoutError") throw new Error(`no answer within ${timeoutMs / 1000} s`, { cause: error });
+			// fetch only says "fetch failed"; the reason (ECONNREFUSED, ENOTFOUND, ...) is on its cause.
+			const cause = error instanceof Error ? error.cause : undefined;
+			const reason = cause instanceof Error ? ("code" in cause ? String(cause.code) : cause.message) : String(error);
+			throw new Error(`could not reach the renderer: ${reason}`, { cause: error });
+		}
 		if (!response.ok) {
 			const detail: unknown = await response.json().catch(() => null);
 			const reason = typeof detail === "object" && detail !== null && "error" in detail && typeof detail.error === "string" ? detail.error : "no reason given";

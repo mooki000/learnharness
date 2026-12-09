@@ -42,7 +42,7 @@ function archiveDir(chatId: string): string {
 
 function archiveFile(chatId: string, id: string): string {
 	if (!SAFE_NAME.test(id)) throw new Error(`Invalid archive id: ${id}`);
-	return path.join(archiveDir(chatId), `${id}.json`);
+	return path.join(/* turbopackIgnore: true */ archiveDir(chatId), `${id}.json`);
 }
 
 export function newArchiveId(): string {
@@ -65,7 +65,7 @@ function remember(chatId: string, archive: StoredArchive): void {
 }
 
 export function writeChatArchive(chatId: string, archive: StoredArchive): void {
-	fs.mkdirSync(archiveDir(chatId), { recursive: true, mode: 0o700 });
+	fs.mkdirSync(/* turbopackIgnore: true */ archiveDir(chatId), { recursive: true, mode: 0o700 });
 	writeFileAtomicSync(archiveFile(chatId, archive.id), JSON.stringify(archive), { mode: 0o600 });
 	remember(chatId, archive);
 }
@@ -97,14 +97,14 @@ export function pruneChatArchives(chatId: string, keepId: string): void {
 	const dir = archiveDir(chatId);
 	let names: string[];
 	try {
-		names = fs.readdirSync(dir);
+		names = fs.readdirSync(/* turbopackIgnore: true */ dir);
 	} catch {
 		return;
 	}
 	for (const name of names) {
 		if (name === `${keepId}.json`) continue;
 		try {
-			fs.unlinkSync(path.join(dir, name));
+			fs.unlinkSync(path.join(/* turbopackIgnore: true */ dir, name));
 		} catch (error) {
 			console.warn(`[chat ${chatId}] could not remove the old archive file ${name}:`, error);
 		}
@@ -116,7 +116,7 @@ export function pruneChatArchives(chatId: string, keepId: string): void {
 export function removeChatArchives(chatId: string): void {
 	for (const key of [...cache.keys()]) if (key.startsWith(`${chatId}/`)) cache.delete(key);
 	try {
-		fs.rmSync(archiveDir(chatId), { recursive: true, force: true });
+		fs.rmSync(/* turbopackIgnore: true */ archiveDir(chatId), { recursive: true, force: true });
 	} catch (error) {
 		console.warn(`[chat ${chatId}] could not remove the session's archives:`, error);
 	}
