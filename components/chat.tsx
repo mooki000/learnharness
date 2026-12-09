@@ -2130,6 +2130,7 @@ export function Chat({
 						)
 					}
 					dictationCancel={dictation.cancel}
+					keepStatsBar={liveVoice.active || dictation.active}
 					queuedSteers={visibleQueuedSteers(steerQueue, nativeMessages)}
 					setupCta={
 						zeroKeys ? (
@@ -2450,6 +2451,7 @@ export function DockOverlay({
 	dictationSlot,
 	liveBanner,
 	dictationCancel,
+	keepStatsBar,
 	setupCta,
 	queuedSteers,
 }: {
@@ -2523,6 +2525,9 @@ export function DockOverlay({
 	/** Esc in a pending question's field stops dictation (the strip is the
 	 *  stats bar's; the stop belongs to the page-owned hook, threaded down). */
 	dictationCancel?: () => void;
+	/** A live call or a dictation run is going: an auto-hidden stats bar stays
+	 *  shown (it carries their controls). Owned by the page's two hooks. */
+	keepStatsBar?: boolean;
 	/** The queued-steer indicator's lines (composer steering, 2026-10-03):
 	 *  already filtered by visibleQueuedSteers — only undrained steers. */
 	queuedSteers: QueuedSteerLine[];
@@ -3053,6 +3058,7 @@ export function DockOverlay({
 						dictationSlot={dictationSlot}
 						chatId={chatId}
 						onModelChange={onModelChange}
+						keepShown={keepStatsBar}
 					/>
 					{/* The scroll-down disc (moved here from the Conversation,
 					    owner refinement round 2026-09-24): anchored to the BLOCK's

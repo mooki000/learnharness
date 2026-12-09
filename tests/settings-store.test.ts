@@ -76,6 +76,19 @@ describe("the settings store", () => {
 		assert.equal(resolveSettings(readSettings()).appearance.autoHideTopBar, false);
 	});
 
+	it("the bottom bar stays by default and auto-hide persists either state", () => {
+		assert.equal(resolveSettings(readSettings()).appearance.autoHideStatsBar, false);
+		for (const autoHideStatsBar of [true, false]) {
+			const parsed = parseAppearanceSettingsBody({ autoHideStatsBar });
+			assert.ok(parsed.ok);
+			writeSettings({ version: 1, appearance: parsed.settings });
+			assert.equal(resolveSettings(readSettings()).appearance.autoHideStatsBar, autoHideStatsBar);
+		}
+		assert.equal(parseAppearanceSettingsBody({ autoHideStatsBar: 1 }).ok, false);
+		fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ version: 1, appearance: { autoHideStatsBar: "yes" } }));
+		assert.equal(resolveSettings(readSettings()).appearance.autoHideStatsBar, false);
+	});
+
 	it("compact session list is off by default and persists either checkbox state", () => {
 		assert.equal(resolveSettings(readSettings()).appearance.compactSessionList, false);
 		for (const compactSessionList of [true, false]) {

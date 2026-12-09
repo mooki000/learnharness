@@ -217,6 +217,7 @@ export function DraftShell({
 								</div>
 								<StatsBar
 									dictationSlot={<DictationBar dictation={dictation} />}
+									keepShown={dictation.active}
 									turns={[]}
 								/>
 							</div>

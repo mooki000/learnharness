@@ -443,6 +443,10 @@ export interface AppearanceSettings {
 	/** The top bar slides away and comes back at the top edge (browser only;
 	 *  the desktop window keeps it for its controls). Default false. */
 	autoHideTopBar?: boolean;
+	/** The stats bar under the composer folds away and comes back at the
+	 *  bottom edge; it stays while dictation or a live call runs. Browser
+	 *  and desktop window alike. Default false. */
+	autoHideStatsBar?: boolean;
 	/** Session transcript maximum width in rem (TRANSCRIPT_WIDTH_MIN_REM–
 	 *  TRANSCRIPT_WIDTH_MAX_REM, even steps). Absent = Full (no cap). Caps
 	 *  everything in the transcript, centered; narrow windows keep the
@@ -579,6 +583,7 @@ export interface FactorySettings {
 		sessionNameSerif: boolean;
 		compactSessionList: boolean;
 		autoHideTopBar: boolean;
+		autoHideStatsBar: boolean;
 		/** null = Full (no transcript cap). */
 		transcriptMaxWidth: number | null;
 		adaptiveQuestions: boolean;
@@ -608,6 +613,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		sessionNameSerif: true,
 		compactSessionList: false,
 		autoHideTopBar: false,
+		autoHideStatsBar: false,
 		transcriptMaxWidth: null, // Full
 		adaptiveQuestions: true,
 		mdRendering: { headingWeight: 900, boldColor: null, italicColor: null },
@@ -879,6 +885,8 @@ function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 	if (compactSessionList !== undefined) out.compactSessionList = compactSessionList;
 	const autoHideTopBar = boolOrDrop(raw.autoHideTopBar);
 	if (autoHideTopBar !== undefined) out.autoHideTopBar = autoHideTopBar;
+	const autoHideStatsBar = boolOrDrop(raw.autoHideStatsBar);
+	if (autoHideStatsBar !== undefined) out.autoHideStatsBar = autoHideStatsBar;
 	// Invalid widths drop on read (= Full); the PUT parser rejects them.
 	if (isTranscriptMaxWidth(raw.transcriptMaxWidth)) out.transcriptMaxWidth = raw.transcriptMaxWidth;
 	const adaptiveQuestions = boolOrDrop(raw.adaptiveQuestions);

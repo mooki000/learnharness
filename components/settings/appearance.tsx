@@ -59,6 +59,7 @@ export function resolveAppearance(delta: AppearanceSettings | undefined) {
 		sessionNameSerif: delta?.sessionNameSerif ?? f.sessionNameSerif,
 		compactSessionList: delta?.compactSessionList ?? f.compactSessionList,
 		autoHideTopBar: delta?.autoHideTopBar ?? f.autoHideTopBar,
+		autoHideStatsBar: delta?.autoHideStatsBar ?? f.autoHideStatsBar,
 		transcriptMaxWidth: delta?.transcriptMaxWidth ?? f.transcriptMaxWidth,
 		adaptiveQuestions: delta?.adaptiveQuestions ?? f.adaptiveQuestions,
 		mdRendering: {

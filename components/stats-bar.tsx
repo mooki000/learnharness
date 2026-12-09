@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CLAUDE_CODE_PROVIDER, sessionCacheHitRate, subscriptionLabels, subscriptionLabel, type cliContextWindowOf, type SessionPricing, type TurnUsage } from "@/src/core";
 import { formatTokens, formatUsd, planCostLabel, prettyModel } from "@/components/usage-format";
 import { ModelControl, catalogLimits, useModelCatalog } from "@/components/model-picker";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
+import { useAppearance } from "@/components/settings/appearance";
 
 export function formatContextMeasurement(tokens: number | null, limit: number | null): string {
 	const numerator = tokens === null ? "?" : formatTokens(tokens);
@@ -19,6 +20,84 @@ export function contextLimitForModel(model: string | undefined, limits: Readonly
 	if (!model) return null;
 	if (model.startsWith(`${CLAUDE_CODE_PROVIDER}:`)) return cliWindow?.model === model ? cliWindow.tokens : null;
 	return limits?.get(model) ?? null;
+}
+
+/** How long the auto-hidden bar stays after the pointer has left it. */
+const HIDE_DELAY_MS = 400;
+
+/**
+ * Whether the auto-hidden bar is shown (appearance.autoHideStatsBar). `slot`
+ * wraps the bar and the bottom-edge strip. `hold` is the caller's own reason
+ * to keep it (dictation running, a live call): that state belongs to
+ * components this bar does not own, so it arrives as a prop, not as DOM
+ * sniffing. Same shape as the top bar's hook (components/top-bar.tsx), minus
+ * its scroll rule and its desktop-window exemption: this bar has no window
+ * controls, so the desktop app hides it too.
+ */
+function useAutoHide(enabled: boolean, hold: boolean, slot: RefObject<HTMLDivElement | null>, bar: RefObject<HTMLDivElement | null>): boolean {
+	const [shown, setShown] = useState(false);
+	// The pointer is on the strip or the bar. A ref: it must outlive the effect
+	// below re-running when `hold` flips under a resting pointer.
+	const insideRef = useRef(false);
+	useEffect(() => {
+		const wrap = slot.current, content = bar.current;
+		if (!enabled || !wrap || !content) { insideRef.current = false; return; }
+		const edge = wrap.querySelector<HTMLElement>(".lh-stats-edge");
+		let timer: number | undefined;
+		// Keyboard focus (a mouse click's focus does not count) and a menu opened
+		// from the bar (menus live in portals: leaving the bar for one must not
+		// hide it, and its trigger says it is open) keep the bar, like `hold`.
+		const held = () => {
+			const focused = document.activeElement;
+			return hold
+				|| (focused instanceof Element && content.contains(focused) && focused.matches(":focus-visible"))
+				|| content.querySelector('[aria-expanded="true"], [data-state="open"]') !== null;
+		};
+		const cancel = () => { window.clearTimeout(timer); timer = undefined; };
+		const later = () => {
+			cancel();
+			const check = () => {
+				if (insideRef.current) return;
+				if (held()) { timer = window.setTimeout(check, HIDE_DELAY_MS); return; }
+				setShown(false);
+			};
+			timer = window.setTimeout(check, HIDE_DELAY_MS);
+		};
+		const enter = (event: PointerEvent) => { if (event.pointerType === "touch") return; insideRef.current = true; cancel(); setShown(true); };
+		const leave = (event: PointerEvent) => { if (event.pointerType === "touch") return; insideRef.current = false; later(); };
+		const focusIn = (event: FocusEvent) => {
+			if (event.target instanceof Element && event.target.matches(":focus-visible")) { cancel(); setShown(true); }
+		};
+		const focusOut = () => { if (!insideRef.current) later(); };
+		const tap = (event: PointerEvent) => { if (event.pointerType === "touch") setShown(value => !value); };
+		// Touch has no hover: a touch elsewhere puts the bar away again. While
+		// something still holds it, the usual check hides it once that lets go
+		// (an open menu's own outside-tap close may land after this listener).
+		const touchElsewhere = (event: PointerEvent) => {
+			if (event.pointerType !== "touch" || !(event.target instanceof Node) || wrap.contains(event.target)) return;
+			if (held()) later();
+			else { cancel(); setShown(false); }
+		};
+		// A hold that starts shows the bar; when it ends the usual delay applies.
+		if (hold) setShown(true);
+		else if (!insideRef.current) later();
+		wrap.addEventListener("pointerenter", enter);
+		wrap.addEventListener("pointerleave", leave);
+		content.addEventListener("focusin", focusIn);
+		content.addEventListener("focusout", focusOut);
+		edge?.addEventListener("pointerdown", tap);
+		document.addEventListener("pointerdown", touchElsewhere, true);
+		return () => {
+			cancel();
+			document.removeEventListener("pointerdown", touchElsewhere, true);
+			wrap.removeEventListener("pointerenter", enter);
+			wrap.removeEventListener("pointerleave", leave);
+			content.removeEventListener("focusin", focusIn);
+			content.removeEventListener("focusout", focusOut);
+			edge?.removeEventListener("pointerdown", tap);
+		};
+	}, [enabled, hold, slot, bar]);
+	return enabled && (shown || hold);
 }
 
 /**
@@ -38,6 +117,13 @@ export function contextLimitForModel(model: string | undefined, limits: Readonly
  * transcript estimate. Its denominator follows the selected model, from the
  * catalog or the session's CLI report; model changes preserve the numerator.
  * Successful compaction clears the numerator and any old CLI report.
+ *
+ * AUTO-HIDE (fork, appearance.autoHideStatsBar): the row takes no height
+ * until it is needed and then grows in the flow, pushing the composer up —
+ * it never lies over it. It shows while the pointer is on the bottom-edge
+ * strip or on the row, while keyboard focus or an open menu is inside it,
+ * while `keepShown` is set (dictation recording, a live call), and on touch
+ * after a tap on the strip. See `.lh-stats-slot` in app/globals.css.
  */
 export function StatsBar({
 	turns,
@@ -48,6 +134,7 @@ export function StatsBar({
 	chatId,
 	leadingSlot,
 	onModelChange,
+	keepShown = false,
 }: {
 	turns: TurnUsage[];
 	contextTokens?: number | null;
@@ -69,7 +156,15 @@ export function StatsBar({
 	 *  composer's teach | practice switch rides here — before the session
 	 *  data (which renders nothing pre-chat on that surface). */
 	leadingSlot?: ReactNode;
+	/** Keep an auto-hidden bar shown: dictation is recording or starting, or a
+	 *  live voice call is connecting, active or paused (the bar then carries the
+	 *  call's controls). Ignored while the setting is off. */
+	keepShown?: boolean;
 }) {
+	const { appearance: { autoHideStatsBar } } = useAppearance();
+	const slotRef = useRef<HTMLDivElement>(null);
+	const rootRef = useRef<HTMLDivElement>(null);
+	const shown = useAutoHide(autoHideStatsBar, keepShown, slotRef, rootRef);
 	const [open, setOpen] = useState(false);
 	const [selectedModel, setSelectedModel] = useState<string | undefined>();
 	const modelChanged = useCallback((model: string | undefined) => {
@@ -96,8 +191,9 @@ export function StatsBar({
 	const cliBilled = turns.some((turn) => turn.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`));
 	const costLabel = planCostLabel(pricedCount > 0 ? cost : null, cliBilled ? [...providers, "CLI"] : providers);
 
-	return (
+	const bar = (
 		<div
+			ref={rootRef}
 			data-testid="stats-bar"
 			// pointer-events-auto: the sticky composer wrapper is pointer-events-none
 			// (so its transparent gradient area never blocks scrolling) — this row
@@ -210,6 +306,13 @@ export function StatsBar({
 			<div className="ml-auto shrink-0">
 				<ModelControl chatId={chatId} onModelChange={modelChanged} />
 			</div>
+		</div>
+	);
+	if (!autoHideStatsBar) return bar;
+	return (
+		<div ref={slotRef} className="lh-stats-slot" data-shown={shown ? "true" : "false"} data-testid="stats-bar-slot">
+			<div className="lh-stats-clip">{bar}</div>
+			<div className="lh-stats-edge" aria-hidden="true"><span /></div>
 		</div>
 	);
 }

@@ -824,6 +824,67 @@ body {
 .lh-electron .lh-top-bar-slot > header { position: static; transform: none; box-shadow: none; background: transparent; }
 .lh-electron .lh-top-bar-edge { display: none; }
 
+/* The auto-hidden stats bar (appearance.autoHideStatsBar; components/stats-bar.tsx).
+   Unlike the top bar it stays in the flow: the row grows from nothing and
+   pushes the composer up, it never lies over it. Closed, the clip box is
+   clipped (overflow: clip never scrolls, so a button focused inside cannot
+   shift the content) and nothing inside takes the pointer, but the row is not
+   display:none or hidden, so it stays in the tab order; keyboard focus inside
+   opens it without script. Open, the clip lifts once the row has finished
+   growing, so the popovers that rise above the row are not cut off. */
+.lh-stats-slot {
+	display: grid;
+	grid-template-rows: 0fr;
+	pointer-events: auto;
+	transition: grid-template-rows 160ms ease;
+}
+.lh-stats-slot[data-shown="true"],
+.lh-stats-slot:has(:focus-visible) {
+	grid-template-rows: 1fr;
+}
+.lh-stats-clip {
+	min-height: 0;
+	overflow: clip;
+}
+.lh-stats-slot[data-shown="true"] > .lh-stats-clip,
+.lh-stats-slot:has(:focus-visible) > .lh-stats-clip {
+	overflow: visible;
+	transition: overflow 0s 160ms allow-discrete;
+}
+.lh-stats-slot:not([data-shown="true"]):not(:has(:focus-visible)) :is(.lh-stats-clip, .lh-stats-clip *) {
+	pointer-events: none;
+}
+/* The strip that brings the row back, with a small grip like the top bar's.
+   It lies along the bottom edge of the composer's column: its containing block
+   is the nearest positioned ancestor, which on all three surfaces (chat,
+   home, new session) is the wrapper that ends at the column's bottom edge,
+   in the padding under the composer. */
+.lh-stats-edge {
+	position: absolute;
+	inset: auto 0 0 0;
+	height: 10px;
+	pointer-events: auto;
+}
+.lh-stats-edge > span {
+	position: absolute;
+	bottom: 3px;
+	left: 50%;
+	width: 40px;
+	height: 4px;
+	margin-left: -20px;
+	border-radius: 2px;
+	background: var(--border);
+	opacity: 0.9;
+}
+@media (hover: none) {
+	.lh-stats-edge { height: 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+	.lh-stats-slot,
+	.lh-stats-slot[data-shown="true"] > .lh-stats-clip,
+	.lh-stats-slot:has(:focus-visible) > .lh-stats-clip { transition: none; }
+}
+
 .lh-electron .lh-wco-floating {
 	right: calc(0.5rem + var(--lh-wco-right, 0px));
 	max-width: max(0px, calc(100% - 5.5rem - var(--lh-wco-right, 0px)));

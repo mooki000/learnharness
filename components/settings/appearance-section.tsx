@@ -493,6 +493,17 @@ export function AppearanceSection({
 					onChange={(on) => onSectionChange({ ...appearance, autoHideTopBar: on })}
 				/>
 			</SettingsRow>
+			<SettingsRow
+				label="Hide the bottom bar until needed"
+				hint="Move the pointer to the bottom edge to bring it back; on a phone, tap the bottom edge. It stays while you dictate or are in a voice call."
+				testid="row-auto-hide-stats-bar"
+			>
+				<Toggle
+					checked={resolved.autoHideStatsBar}
+					label="Hide the bottom bar until needed"
+					onChange={(on) => onSectionChange({ ...appearance, autoHideStatsBar: on })}
+				/>
+			</SettingsRow>
 			<SettingsRow label="Heading weight" hint={`${resolved.mdRendering.headingWeight}`} testid="row-heading-weight">
 				<CommitInput
 					type="number"

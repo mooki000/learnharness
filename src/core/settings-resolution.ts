@@ -237,6 +237,7 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 			sessionNameSerif: appearance.sessionNameSerif ?? factoryAppearance.sessionNameSerif,
 			compactSessionList: appearance.compactSessionList ?? factoryAppearance.compactSessionList,
 			autoHideTopBar: appearance.autoHideTopBar ?? factoryAppearance.autoHideTopBar,
+			autoHideStatsBar: appearance.autoHideStatsBar ?? factoryAppearance.autoHideStatsBar,
 			transcriptMaxWidth: appearance.transcriptMaxWidth ?? factoryAppearance.transcriptMaxWidth,
 			adaptiveQuestions: appearance.adaptiveQuestions ?? factoryAppearance.adaptiveQuestions,
 			mdRendering: {
