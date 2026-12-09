@@ -65,8 +65,14 @@ function useAutoHide(enabled: boolean, slot: RefObject<HTMLDivElement | null>, h
 		const edge = wrap.querySelector<HTMLElement>(".lh-top-bar-edge");
 		let timer: number | undefined;
 		let inside = false;
-		// A menu opened from the bar lives in a portal: leaving the bar for it must not hide the bar.
-		const held = () => bar.contains(document.activeElement) || bar.querySelector('[aria-expanded="true"], [data-state="open"]') !== null;
+		// Keyboard focus keeps the bar; the focus a mouse click leaves on a button does not, or one
+		// click would pin the bar. A menu opened from the bar lives in a portal: leaving the bar for
+		// it must not hide the bar.
+		const held = () => {
+			const focused = document.activeElement;
+			return (focused instanceof Element && bar.contains(focused) && focused.matches(":focus-visible"))
+				|| bar.querySelector('[aria-expanded="true"], [data-state="open"]') !== null;
+		};
 		const cancel = () => { window.clearTimeout(timer); timer = undefined; };
 		const later = () => {
 			cancel();
@@ -79,7 +85,9 @@ function useAutoHide(enabled: boolean, slot: RefObject<HTMLDivElement | null>, h
 		};
 		const enter = (event: PointerEvent) => { if (event.pointerType === "touch") return; inside = true; cancel(); setShown(true); };
 		const leave = (event: PointerEvent) => { if (event.pointerType === "touch") return; inside = false; later(); };
-		const focusIn = () => { cancel(); setShown(true); };
+		const focusIn = (event: FocusEvent) => {
+			if (event.target instanceof Element && event.target.matches(":focus-visible")) { cancel(); setShown(true); }
+		};
 		const focusOut = () => { if (!inside) later(); };
 		const tap = (event: PointerEvent) => { if (event.pointerType === "touch") setShown(value => !value); };
 		// A touch elsewhere puts it away again (a chat at its end cannot be scrolled further down).

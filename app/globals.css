@@ -777,7 +777,7 @@ body {
 /* The auto-hidden top bar (appearance.autoHideTopBar; components/top-bar.tsx).
    The slot takes no height, so the content below gets the bar's 60px; the bar
    itself lies over the content and slides in from above. Keyboard focus inside
-   the bar shows it without script. */
+   the bar shows it without script (a mouse click's focus does not). */
 .lh-top-bar-slot {
 	position: relative;
 	z-index: 30;
@@ -792,7 +792,7 @@ body {
 	transition: transform 160ms ease;
 }
 .lh-top-bar-slot[data-shown="true"] > header,
-.lh-top-bar-slot > header:focus-within {
+.lh-top-bar-slot > header:has(:focus-visible) {
 	transform: none;
 	box-shadow: 0 8px 18px -10px rgb(0 0 0 / 0.55);
 }
