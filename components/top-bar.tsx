@@ -38,10 +38,88 @@
  * LAST child of its container, or later no-drag elements punch dead
  * zones through the bar (the chains-overlay bug: the graph chrome's
  * no-drag column killed drag over the counts/search/close area).
+ *
+ * AUTO-HIDE (fork, appearance.autoHideTopBar, browser only): the bar leaves
+ * the layout and slides in over the content, so the content gets its 60px.
+ * It shows while the pointer is at the top edge or on it, while something in
+ * it has focus or an open menu, and on touch after scrolling back up or a tap
+ * on the edge. The desktop window keeps the bar: it holds the window controls
+ * and is the drag band (globals.css undoes the slot under .lh-electron).
  */
 
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { SidebarToggle } from "@/components/sidebar";
+import { useAppearance } from "@/components/settings/appearance";
+
+/** How long the bar stays after the pointer has left it. */
+const HIDE_DELAY_MS = 400;
+/** How far a finger must scroll before the bar follows. */
+const SCROLL_PX = 24;
+
+/** Whether the auto-hidden bar is shown. `slot` wraps the edge strip and the bar. */
+function useAutoHide(enabled: boolean, slot: RefObject<HTMLDivElement | null>, header: RefObject<HTMLElement | null>): boolean {
+	const [shown, setShown] = useState(false);
+	useEffect(() => {
+		const wrap = slot.current, bar = header.current;
+		if (!enabled || !wrap || !bar || document.documentElement.classList.contains("lh-electron")) return;
+		const edge = wrap.querySelector<HTMLElement>(".lh-top-bar-edge");
+		let timer: number | undefined;
+		let inside = false;
+		// A menu opened from the bar lives in a portal: leaving the bar for it must not hide the bar.
+		const held = () => bar.contains(document.activeElement) || bar.querySelector('[aria-expanded="true"], [data-state="open"]') !== null;
+		const cancel = () => { window.clearTimeout(timer); timer = undefined; };
+		const later = () => {
+			cancel();
+			const check = () => {
+				if (inside) return;
+				if (held()) { timer = window.setTimeout(check, HIDE_DELAY_MS); return; }
+				setShown(false);
+			};
+			timer = window.setTimeout(check, HIDE_DELAY_MS);
+		};
+		const enter = (event: PointerEvent) => { if (event.pointerType === "touch") return; inside = true; cancel(); setShown(true); };
+		const leave = (event: PointerEvent) => { if (event.pointerType === "touch") return; inside = false; later(); };
+		const focusIn = () => { cancel(); setShown(true); };
+		const focusOut = () => { if (!inside) later(); };
+		const tap = (event: PointerEvent) => { if (event.pointerType === "touch") setShown(value => !value); };
+		// A touch elsewhere puts it away again (a chat at its end cannot be scrolled further down).
+		const touchElsewhere = (event: PointerEvent) => {
+			if (event.pointerType === "touch" && event.target instanceof Node && !wrap.contains(event.target) && !held()) setShown(false);
+		};
+		// Touch has no hover: follow the scroll as a phone browser's address bar does.
+		const tops = new WeakMap<EventTarget, number>();
+		let up = 0, down = 0;
+		const scroll = (event: Event) => {
+			const target = event.target;
+			if (!(target instanceof HTMLElement) || !wrap.parentElement?.contains(target) || !window.matchMedia("(hover: none)").matches) return;
+			const before = tops.get(target);
+			tops.set(target, target.scrollTop);
+			if (before === undefined) return;
+			const moved = target.scrollTop - before;
+			if (moved > 0) { down += moved; up = 0; } else { up -= moved; down = 0; }
+			if (up >= SCROLL_PX) setShown(true);
+			else if (down >= SCROLL_PX && !held()) setShown(false);
+		};
+		wrap.addEventListener("pointerenter", enter);
+		wrap.addEventListener("pointerleave", leave);
+		bar.addEventListener("focusin", focusIn);
+		bar.addEventListener("focusout", focusOut);
+		edge?.addEventListener("pointerdown", tap);
+		window.addEventListener("scroll", scroll, true);
+		document.addEventListener("pointerdown", touchElsewhere, true);
+		return () => {
+			cancel();
+			document.removeEventListener("pointerdown", touchElsewhere, true);
+			wrap.removeEventListener("pointerenter", enter);
+			wrap.removeEventListener("pointerleave", leave);
+			bar.removeEventListener("focusin", focusIn);
+			bar.removeEventListener("focusout", focusOut);
+			edge?.removeEventListener("pointerdown", tap);
+			window.removeEventListener("scroll", scroll, true);
+		};
+	}, [enabled, slot, header]);
+	return enabled && shown;
+}
 
 export function TopBar({
 	drag = true,
@@ -56,6 +134,9 @@ export function TopBar({
 	sidebarToggle?: boolean;
 }) {
 	const header = useRef<HTMLElement>(null);
+	const slot = useRef<HTMLDivElement>(null);
+	const { appearance: { autoHideTopBar } } = useAppearance();
+	const shown = useAutoHide(autoHideTopBar, slot, header);
 	useLayoutEffect(() => {
 		if (sidebarToggle || !header.current) return;
 		const element = header.current;
@@ -78,7 +159,7 @@ export function TopBar({
 			window.removeEventListener("scroll", measure, true);
 		};
 	}, [sidebarToggle]);
-	return (
+	const bar = (
 		<header
 			ref={header}
 			onMouseDown={onMouseDown}
@@ -87,5 +168,12 @@ export function TopBar({
 			{sidebarToggle && <SidebarToggle />}
 			{children}
 		</header>
+	);
+	if (!autoHideTopBar) return bar;
+	return (
+		<div ref={slot} className="lh-top-bar-slot" data-shown={shown ? "true" : "false"} data-testid="top-bar-slot">
+			<div className="lh-top-bar-edge" aria-hidden="true"><span /></div>
+			{bar}
+		</div>
 	);
 }

@@ -774,6 +774,56 @@ body {
 .lh-electron .lh-wco-gutter {
 	padding-right: calc(0.75rem + var(--lh-wco-right, 0px));
 }
+/* The auto-hidden top bar (appearance.autoHideTopBar; components/top-bar.tsx).
+   The slot takes no height, so the content below gets the bar's 60px; the bar
+   itself lies over the content and slides in from above. Keyboard focus inside
+   the bar shows it without script. */
+.lh-top-bar-slot {
+	position: relative;
+	z-index: 30;
+	height: 0;
+	flex: none;
+}
+.lh-top-bar-slot > header {
+	position: absolute;
+	inset: 0 0 auto 0;
+	background: var(--background);
+	transform: translateY(-100%);
+	transition: transform 160ms ease;
+}
+.lh-top-bar-slot[data-shown="true"] > header,
+.lh-top-bar-slot > header:focus-within {
+	transform: none;
+	box-shadow: 0 8px 18px -10px rgb(0 0 0 / 0.55);
+}
+/* The strip that brings the bar back, with a small grip so it can be found. */
+.lh-top-bar-edge {
+	position: absolute;
+	inset: 0 0 auto 0;
+	height: 10px;
+}
+.lh-top-bar-edge > span {
+	position: absolute;
+	top: 3px;
+	left: 50%;
+	width: 40px;
+	height: 4px;
+	margin-left: -20px;
+	border-radius: 2px;
+	background: var(--border);
+	opacity: 0.9;
+}
+@media (hover: none) {
+	.lh-top-bar-edge { height: 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+	.lh-top-bar-slot > header { transition: none; }
+}
+/* The desktop window keeps its bar: window controls and the drag band. */
+.lh-electron .lh-top-bar-slot { display: contents; }
+.lh-electron .lh-top-bar-slot > header { position: static; transform: none; box-shadow: none; background: transparent; }
+.lh-electron .lh-top-bar-edge { display: none; }
+
 .lh-electron .lh-wco-floating {
 	right: calc(0.5rem + var(--lh-wco-right, 0px));
 	max-width: max(0px, calc(100% - 5.5rem - var(--lh-wco-right, 0px)));

@@ -440,6 +440,9 @@ export interface AppearanceSettings {
 	sessionNameSerif?: boolean;
 	/** Single-line monospace rows in the session sidebar. Default false. */
 	compactSessionList?: boolean;
+	/** The top bar slides away and comes back at the top edge (browser only;
+	 *  the desktop window keeps it for its controls). Default false. */
+	autoHideTopBar?: boolean;
 	/** Session transcript maximum width in rem (TRANSCRIPT_WIDTH_MIN_REM–
 	 *  TRANSCRIPT_WIDTH_MAX_REM, even steps). Absent = Full (no cap). Caps
 	 *  everything in the transcript, centered; narrow windows keep the
@@ -575,6 +578,7 @@ export interface FactorySettings {
 		codeLigatures: boolean;
 		sessionNameSerif: boolean;
 		compactSessionList: boolean;
+		autoHideTopBar: boolean;
 		/** null = Full (no transcript cap). */
 		transcriptMaxWidth: number | null;
 		adaptiveQuestions: boolean;
@@ -603,6 +607,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		codeLigatures: false,
 		sessionNameSerif: true,
 		compactSessionList: false,
+		autoHideTopBar: false,
 		transcriptMaxWidth: null, // Full
 		adaptiveQuestions: true,
 		mdRendering: { headingWeight: 900, boldColor: null, italicColor: null },
@@ -872,6 +877,8 @@ function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 	if (sessionNameSerif !== undefined) out.sessionNameSerif = sessionNameSerif;
 	const compactSessionList = boolOrDrop(raw.compactSessionList);
 	if (compactSessionList !== undefined) out.compactSessionList = compactSessionList;
+	const autoHideTopBar = boolOrDrop(raw.autoHideTopBar);
+	if (autoHideTopBar !== undefined) out.autoHideTopBar = autoHideTopBar;
 	// Invalid widths drop on read (= Full); the PUT parser rejects them.
 	if (isTranscriptMaxWidth(raw.transcriptMaxWidth)) out.transcriptMaxWidth = raw.transcriptMaxWidth;
 	const adaptiveQuestions = boolOrDrop(raw.adaptiveQuestions);

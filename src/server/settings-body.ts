@@ -258,7 +258,7 @@ function parseHexOrNull(value: unknown, field: string): { color?: string | null;
 }
 
 /** appearance: { theme?, background?, colors?, fontFamily?,
- *  proseFontSize?, codeLigatures?, sessionNameSerif?, compactSessionList?, mdRendering?,
+ *  proseFontSize?, codeLigatures?, sessionNameSerif?, compactSessionList?, autoHideTopBar?, mdRendering?,
  *  expandByDefault? } —
  *  `theme` is shape-checked here (slug); whether it EXISTS is the route's check. */
 export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<AppearanceSettings> {
@@ -322,6 +322,12 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 			return { ok: false, error: "compactSessionList must be a boolean" };
 		}
 		settings.compactSessionList = raw.compactSessionList;
+	}
+	if (raw.autoHideTopBar !== undefined) {
+		if (typeof raw.autoHideTopBar !== "boolean") {
+			return { ok: false, error: "autoHideTopBar must be a boolean" };
+		}
+		settings.autoHideTopBar = raw.autoHideTopBar;
 	}
 	if (raw.transcriptMaxWidth !== undefined) {
 		if (!isTranscriptMaxWidth(raw.transcriptMaxWidth)) {

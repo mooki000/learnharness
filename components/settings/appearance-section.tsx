@@ -482,6 +482,17 @@ export function AppearanceSection({
 					onChange={(on) => onSectionChange({ ...appearance, compactSessionList: on })}
 				/>
 			</SettingsRow>
+			<SettingsRow
+				label="Hide the top bar until needed"
+				hint="In the browser. Move the pointer to the top edge to bring it back; on a phone, scroll up or tap the top edge."
+				testid="row-auto-hide-top-bar"
+			>
+				<Toggle
+					checked={resolved.autoHideTopBar}
+					label="Hide the top bar until needed"
+					onChange={(on) => onSectionChange({ ...appearance, autoHideTopBar: on })}
+				/>
+			</SettingsRow>
 			<SettingsRow label="Heading weight" hint={`${resolved.mdRendering.headingWeight}`} testid="row-heading-weight">
 				<CommitInput
 					type="number"
