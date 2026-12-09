@@ -1,14 +1,38 @@
 # Themes
 
-**Settings → Appearance → Theme** sets the app's UI palette.
-LearnHarness ships eleven presets: Default (the original dark palette), Catppuccin
-Latte, Frappé, Macchiato and Mocha, Rosé Pine and Rosé Pine Dawn, Gruvbox Dark, Ivory, Pastel, and NvChad Onedark.
-Each theme declares whether it is dark or light. The native window background
-follows the effective background, including your override; native control symbols
-choose a contrasting ink. Mermaid diagrams follow the theme's light/dark mode.
-Generated figures keep their own colors and existing inversion controls. Plugins
-that use the app's CSS tokens inherit them; plugin-specific palettes and artwork
-are not rewritten.
+**Settings → Appearance → Theme** sets the app's UI palette. The picker lists the
+themes in two groups, **Dark** and **Light**. Each card shows the theme's page
+color, its text and accent, and six swatches: surface, bold, italic, code,
+success and error. The chosen theme has a check mark and a frame. Click a card
+and the whole app changes at once; the choice is saved with your other
+appearance settings.
+
+Default is the original dark palette and stays the default. The other presets:
+
+- **Dark:** Tokyo Night, Tokyo Night Storm, Tokyo Night Moon, Catppuccin Frappé,
+  Macchiato and Mocha, Rosé Pine, Rosé Pine Moon, Gruvbox Dark, Nord, Dracula,
+  Solarized Dark, One Dark, NvChad Onedark, GitHub Dark, GitHub Dark Dimmed,
+  Everforest Dark, Kanagawa Wave, Kanagawa Dragon, Ayu Dark, Ayu Mirage,
+  Monokai, Night Owl and Titanium.
+- **Light:** Tokyo Night Day, Catppuccin Latte, Rosé Pine Dawn, Gruvbox Light,
+  Solarized Light, One Light, GitHub Light, Everforest Light, Kanagawa Lotus,
+  Ayu Light, Ivory, Pastel and Alabaster.
+
+Each theme declares whether it is dark or light. The app has no separate
+"follow the system" switch: pick a dark or a light theme. If the saved theme
+no longer exists, the app uses Default.
+
+Code blocks in the dark presets are drawn in the matching syntax colors where the
+palette has a twin (Tokyo Night, Catppuccin, Nord, Dracula, and so on). Default,
+Titanium, every light theme and imported themes use the original GitHub code
+colors for their mode: the upstream light syntax themes put pale colors on a
+pale page and are hard to read.
+
+The native window background follows the effective background, including your
+override; native control symbols choose a contrasting ink. Mermaid diagrams
+follow the theme's light/dark mode. Generated figures keep their own colors and
+existing inversion controls. Plugins that use the app's CSS tokens inherit them;
+plugin-specific palettes and artwork are not rewritten.
 
 ## Overriding single colors
 

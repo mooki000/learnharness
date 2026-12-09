@@ -429,6 +429,29 @@ describe("AppearanceSection (thin SSR)", () => {
 		assert.ok(tagOf(html, "theme-card-default").includes('aria-pressed="true"'));
 	});
 
+	it("themes are grouped Dark then Light, each card under its own mode, with a count", () => {
+		const html = renderAppearance({ theme: "tokyo-night" });
+		const dark = html.indexOf('data-testid="theme-group-dark"');
+		const light = html.indexOf('data-testid="theme-group-light"');
+		assert.ok(dark >= 0 && light > dark, "Dark group, then Light group");
+		for (const t of BUILTIN_THEMES) {
+			const at = html.indexOf(`data-testid="theme-card-${t.id}"`);
+			assert.ok(t.mode === "dark" ? at > dark && at < light : at > light, `${t.id} sits in the ${t.mode} group`);
+		}
+		const count = (mode: string) => BUILTIN_THEMES.filter((t) => t.mode === mode).length;
+		assert.ok(html.includes(`· ${count("dark")} themes`));
+		assert.ok(html.includes(`· ${count("light")} themes`));
+		assert.ok(tagOf(html, "theme-card-tokyo-night").includes('aria-pressed="true"'));
+		assert.ok(html.indexOf('data-testid="theme-import"') > light, "the import card comes last");
+	});
+
+	it("an imported light theme joins the Light group; the mode badge is only for imports", () => {
+		const custom: Theme = { ...BUILTIN_THEMES.find((t) => t.id === "catppuccin-latte")!, id: "my-day", name: "My Day", builtin: false };
+		const html = renderAppearance({ theme: "my-day" }, [custom]);
+		assert.ok(html.indexOf('data-testid="theme-card-my-day"') > html.indexOf('data-testid="theme-group-light"'));
+		assert.equal((html.match(/>custom</g) ?? []).length, 1, "built-in cards carry no mode badge");
+	});
+
 	it("an imported theme gets a custom card with a remove button", () => {
 		const custom: Theme = { ...BUILTIN_THEMES[0]!, id: "my-ayu", name: "My Ayu", builtin: false };
 		const html = renderAppearance({ theme: "my-ayu" }, [custom]);

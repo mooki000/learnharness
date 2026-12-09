@@ -15,6 +15,7 @@ import {
 import { cn } from "@/lib/utils";
 import { cjk } from "@streamdown/cjk";
 import { code } from "@streamdown/code";
+import { useThemedPlugins } from "./code-theme";
 
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import type { ComponentProps, HTMLAttributes, ReactElement } from "react";
@@ -386,6 +387,8 @@ export const streamdownRehypePlugins = [
 
 export const MessageResponse = memo(
   ({ className, children, ...props }: MessageResponseProps) => {
+    // Code blocks are drawn in the active theme's own colors.
+    const plugins = useThemedPlugins(streamdownPlugins);
     // Legacy backslash delimiters are converted in a single linear scan;
     // native dollar math passes through to Streamdown unchanged. Incomplete
     // legacy spans are left for a later render when their closer arrives.
@@ -403,7 +406,7 @@ export const MessageResponse = memo(
           className
         )}
         components={mdComponents}
-        plugins={streamdownPlugins}
+        plugins={plugins}
         rehypePlugins={streamdownRehypePlugins}
         remend={streamdownRemend}
         {...props}

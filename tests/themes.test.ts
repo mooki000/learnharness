@@ -13,6 +13,7 @@ import {
 	DEFAULT_THEME,
 	effectiveColors,
 	exportThemeFile,
+	groupThemesByMode,
 	parseThemeFile,
 	resolveTheme,
 	sanitizeThemeFile,
@@ -67,10 +68,30 @@ describe("presets", () => {
 			assert.equal(t.id, themeIdFromName(t.name));
 			assert.equal(t.builtin, true);
 		}
-		assert.deepEqual([...ids], [
+		assert.equal([...ids][0], "default", "Default leads the catalog");
+		// Ids live in settings records: every preset that ever shipped keeps its id.
+		for (const shipped of [
 			"default", "catppuccin-latte", "catppuccin-frappe", "catppuccin-macchiato", "catppuccin-mocha",
 			"rose-pine", "rose-pine-dawn", "gruvbox-dark", "ivory", "pastel", "nvchad-onedark",
-		]);
+		]) assert.ok(ids.has(shipped), `${shipped} must stay`);
+	});
+
+	it("offers a good choice: at least 8 dark and 6 light, Tokyo Night in all its variants", () => {
+		const groups = groupThemesByMode(BUILTIN_THEMES);
+		assert.ok(groups.dark.length >= 8, `dark: ${groups.dark.length}`);
+		assert.ok(groups.light.length >= 6, `light: ${groups.light.length}`);
+		assert.equal(groups.dark.length + groups.light.length, BUILTIN_THEMES.length, "every theme is in exactly one group");
+		const mode = (id: string) => BUILTIN_THEMES.find((t) => t.id === id)?.mode;
+		assert.equal(mode("tokyo-night"), "dark");
+		assert.equal(mode("tokyo-night-storm"), "dark");
+		assert.equal(mode("tokyo-night-day"), "light");
+	});
+
+	it("groups keep catalog order and put imported themes with their mode", () => {
+		const custom: Theme = { ...mocha, id: "my-light", name: "My Light", mode: "light", builtin: false };
+		const groups = groupThemesByMode([...BUILTIN_THEMES, custom]);
+		assert.equal(groups.light.at(-1), custom);
+		assert.deepEqual(groups.dark.map((t) => t.id), BUILTIN_THEMES.filter((t) => t.mode === "dark").map((t) => t.id));
 	});
 
 	it("an unknown or removed id resolves to Default", () => {

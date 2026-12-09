@@ -1,32 +1,42 @@
 "use client";
 /**
- * THE THEME PICKER (theme wave, 2026-11-04): a grid of theme cards — the
- * presets, then the imported customs, then the dashed "Import JSON" card —
- * under a header that names the active theme and offers "Export JSON".
+ * THE THEME PICKER (theme wave, 2026-11-04; grouped by mode, themes wave 2,
+ * 2026-12-08): the themes in two groups, Dark and Light, then the dashed
+ * "Import JSON" card, under a header that names the active theme and offers
+ * "Export JSON". Imported themes sit in the group of their mode, marked
+ * "custom".
  *
  * Each card previews its theme with literal colors (never the page's live
  * tokens): an "Aa ai" sample on the theme background (text + accent ink)
- * and four dots — surface, accent, error, success. Picking a card only
- * changes `appearance.theme`; overrides ride along untouched. Imports POST
- * the file's JSON to /api/themes (the server validates; its error shows in
- * the import card). Export downloads the ACTIVE theme with every override
- * applied — re-importing it reproduces what is on screen.
+ * and six dots: surface, the three inks (bold, italic, code), success and
+ * error. Picking a card only changes `appearance.theme`; overrides ride
+ * along untouched, and the page re-themes at once. The chosen card carries a
+ * check and an accent frame, and is scrolled into view when the picker opens.
+ * Imports POST the file's JSON to /api/themes (the server validates; its
+ * error shows in the import card). Export downloads the ACTIVE theme with
+ * every override applied: re-importing it reproduces what is on screen.
  */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckIcon, DownloadIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { exportThemeFile, type AppearanceSettings, type Theme } from "@/src/core";
+import { exportThemeFile, groupThemesByMode, type AppearanceSettings, type Theme, type ThemeMode } from "@/src/core";
 
 /** The selected card's frame: a 2px gap in the dialog surface, then a 1px
  *  ring in the theme accent (the check by the name does the rest). */
 const SELECTED_FRAME = "shadow-[0_0_0_2px_var(--card),0_0_0_3px_var(--lh-accent)]";
 
+/** The group order and headings. */
+const GROUPS: ReadonlyArray<{ mode: ThemeMode; label: string }> = [
+	{ mode: "dark", label: "Dark" },
+	{ mode: "light", label: "Light" },
+];
+
 function Dot({ color, edge }: { color: string; edge?: string }) {
 	return (
 		<span
 			aria-hidden
-			className="size-3 rounded-full"
+			className="size-2.5 rounded-full"
 			style={{ background: color, ...(edge ? { border: `1px solid ${edge}` } : {}) }}
 		/>
 	);
@@ -38,17 +48,19 @@ function Preview({ theme }: { theme: Theme }) {
 	return (
 		<span
 			aria-hidden
-			className="flex h-11 items-center justify-between rounded-md border px-3"
+			className="flex h-10 items-center justify-between rounded-md border px-2.5"
 			style={{ background: c.background, borderColor: c.border }}
 		>
 			<span className="font-prose text-xl font-semibold" style={{ color: c.text }}>
 				Aa <i className="font-normal" style={{ color: c.accent }}>ai</i>
 			</span>
-			<span className="flex gap-1.5">
+			<span className="flex gap-1">
 				<Dot color={c.surface} edge={c.border} />
-				<Dot color={c.accent} />
-				<Dot color={c.error} />
+				<Dot color={c.bold} />
+				<Dot color={c.italic} />
+				<Dot color={c.code} />
 				<Dot color={c.success} />
+				<Dot color={c.error} />
 			</span>
 		</span>
 	);
@@ -62,6 +74,62 @@ function downloadJson(filename: string, data: unknown) {
 	a.download = filename;
 	a.click();
 	URL.revokeObjectURL(url);
+}
+
+/** One theme card: the miniature and the name; imported themes also carry a
+ *  "custom" badge and a remove button. */
+function ThemeCard({
+	theme,
+	selected,
+	onSelect,
+	onRemove,
+	buttonRef,
+}: {
+	theme: Theme;
+	selected: boolean;
+	onSelect: (id: string) => void;
+	onRemove: (theme: Theme) => void;
+	buttonRef?: React.Ref<HTMLButtonElement>;
+}) {
+	return (
+		<div className="relative min-w-0">
+			<button
+				ref={buttonRef}
+				type="button"
+				data-testid={`theme-card-${theme.id}`}
+				aria-pressed={selected}
+				onClick={() => onSelect(theme.id)}
+				className={cn(
+					"flex w-full flex-col gap-2 rounded-lg border border-border bg-background p-2.5 text-left transition-colors",
+					selected ? SELECTED_FRAME : "hover:border-muted-foreground/50",
+				)}
+			>
+				<Preview theme={theme} />
+				<span className={cn("flex items-center justify-between gap-2", !theme.builtin && "pr-6")}>
+					<span className="flex min-w-0 items-center gap-1.5 font-prose text-base">
+						{selected && <CheckIcon className="size-3.5 shrink-0" strokeWidth={2.5} />}
+						<span className="truncate">{theme.name}</span>
+					</span>
+					{!theme.builtin && (
+						<span className="shrink-0 rounded-sm border border-border px-1.5 font-ui text-xs uppercase tracking-wider text-muted-foreground">
+							custom
+						</span>
+					)}
+				</span>
+			</button>
+			{!theme.builtin && (
+				<button
+					type="button"
+					aria-label={`Remove ${theme.name}`}
+					data-testid={`theme-remove-${theme.id}`}
+					onClick={() => onRemove(theme)}
+					className="absolute right-2.5 bottom-2.5 flex size-5 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-error"
+				>
+					<Trash2Icon className="size-3.5" />
+				</button>
+			)}
+		</div>
+	);
 }
 
 /** The Theme row of Settings → Appearance (see the file header). */
@@ -86,8 +154,15 @@ export function ThemeCards({
 	onImported: (theme: Theme) => void;
 }) {
 	const fileRef = useRef<HTMLInputElement>(null);
+	const activeRef = useRef<HTMLButtonElement>(null);
 	const [importError, setImportError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
+	const groups = groupThemesByMode(themes);
+
+	// The list is long: open it with the chosen theme in view (once).
+	useEffect(() => {
+		activeRef.current?.scrollIntoView?.({ block: "nearest" });
+	}, []);
 
 	const importFile = async (file: File) => {
 		setImportError(null);
@@ -124,7 +199,7 @@ export function ThemeCards({
 	};
 
 	return (
-		<div data-testid="row-theme" className="flex flex-col gap-3 py-1">
+		<div data-testid="row-theme" className="flex flex-col gap-4 py-1">
 			<div className="flex items-end justify-between gap-4">
 				<span className="min-w-0">
 					<span className="block font-prose text-(length:--lh-prose-size)">Theme</span>
@@ -142,74 +217,53 @@ export function ThemeCards({
 					Export JSON
 				</button>
 			</div>
-			<div className="grid grid-cols-3 gap-3">
-				{themes.map((theme) => {
-					const selected = theme.id === active.id;
-					return (
-						<div key={theme.id} className="relative min-w-0">
-							<button
-								type="button"
-								data-testid={`theme-card-${theme.id}`}
-								aria-pressed={selected}
-								onClick={() => onSelect(theme.id)}
-								className={cn(
-									"flex w-full flex-col gap-2.5 rounded-lg border border-border bg-background p-3 text-left transition-colors",
-									selected ? SELECTED_FRAME : "hover:border-muted-foreground/50",
-								)}
-							>
-								<Preview theme={theme} />
-								<span className={cn("flex items-center justify-between gap-2", !theme.builtin && "pr-6")}>
-									<span className="flex min-w-0 items-center gap-1.5 font-prose text-base">
-										{selected && <CheckIcon className="size-3.5 shrink-0" strokeWidth={2.5} />}
-										<span className="truncate">{theme.name}</span>
-									</span>
-									<span className="shrink-0 rounded-sm border border-border px-1.5 font-ui text-xs uppercase tracking-wider text-muted-foreground">
-										{theme.builtin ? theme.mode : "custom"}
-									</span>
-								</span>
-							</button>
-							{!theme.builtin && (
-								<button
-									type="button"
-									aria-label={`Remove ${theme.name}`}
-									data-testid={`theme-remove-${theme.id}`}
-									onClick={() => void remove(theme)}
-									className="absolute right-3 bottom-3 flex size-5 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-error"
-								>
-									<Trash2Icon className="size-3.5" />
-								</button>
-							)}
-						</div>
-					);
-				})}
-				<button
-					type="button"
-					data-testid="theme-import"
-					disabled={busy}
-					onClick={() => fileRef.current?.click()}
-					className="flex min-h-27 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-muted-foreground/50 p-3 text-center font-ui text-xs text-muted-foreground transition-colors hover:text-foreground"
-				>
-					<UploadIcon className="size-4" />
-					<span>Import JSON</span>
-					{importError ? (
-						<span data-testid="theme-import-error" className="text-error">{importError}</span>
-					) : (
-						<span className="text-muted-foreground/70">name · mode · colors</span>
-					)}
-				</button>
-				<input
-					ref={fileRef}
-					type="file"
-					accept=".json,application/json"
-					hidden
-					data-testid="theme-import-file"
-					onChange={(e) => {
-						const file = e.target.files?.[0];
-						e.target.value = ""; // the same file can be picked again
-						if (file) void importFile(file);
-					}}
-				/>
-			</div>
+			{GROUPS.map(({ mode, label }) => (
+				<section key={mode} data-testid={`theme-group-${mode}`} aria-label={`${label} themes`} className="flex flex-col gap-2">
+					<p className="text-xs uppercase tracking-widest text-muted-foreground">
+						{label}{" "}
+						<span className="normal-case tracking-normal text-muted-foreground/70">· {groups[mode].length} themes</span>
+					</p>
+					<div className="grid grid-cols-3 gap-3">
+						{groups[mode].map((theme) => (
+							<ThemeCard
+								key={theme.id}
+								theme={theme}
+								selected={theme.id === active.id}
+								onSelect={onSelect}
+								onRemove={(t) => void remove(t)}
+								buttonRef={theme.id === active.id ? activeRef : undefined}
+							/>
+						))}
+					</div>
+				</section>
+			))}
+			<button
+				type="button"
+				data-testid="theme-import"
+				disabled={busy}
+				onClick={() => fileRef.current?.click()}
+				className="flex min-h-12 items-center justify-center gap-2 rounded-lg border border-dashed border-muted-foreground/50 p-3 text-center font-ui text-xs text-muted-foreground transition-colors hover:text-foreground"
+			>
+				<UploadIcon className="size-4" />
+				<span>Import JSON</span>
+				{importError ? (
+					<span data-testid="theme-import-error" className="text-error">{importError}</span>
+				) : (
+					<span className="text-muted-foreground/70">name · mode · colors</span>
+				)}
+			</button>
+			<input
+				ref={fileRef}
+				type="file"
+				accept=".json,application/json"
+				hidden
+				data-testid="theme-import-file"
+				onChange={(e) => {
+					const file = e.target.files?.[0];
+					e.target.value = ""; // the same file can be picked again
+					if (file) void importFile(file);
+				}}
+			/>
 		</div>
 	);
 }
