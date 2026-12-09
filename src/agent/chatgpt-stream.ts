@@ -153,7 +153,11 @@ export function chatGPTStream(background: () => boolean, lifecycle?: ChatGPTDisp
 			} catch (err) {
 				if (terminal) return;
 				if (!committed) lifecycle?.noDispatch(await chatGPTDenial(scope, controller, options?.signal?.aborted === true, purpose));
-				partial = { ...partial, stopReason: signal.aborted ? "aborted" : "error", errorMessage: chatGPTStreamError(err instanceof Error ? err.message : "") };
+				const raw = err instanceof Error ? err.message : "";
+				// The learner sees one fixed sentence per cause. The provider's own words go to
+				// the log: without them an unknown cause cannot be told from a usage limit.
+				if (!signal.aborted) console.error(`[chatgpt] ${purpose ? "background" : "chat"} request for ${logicalModel.id} failed: ${raw.replace(/\s+/g, " ").slice(0, 400) || "(no message)"}`);
+				partial = { ...partial, stopReason: signal.aborted ? "aborted" : "error", errorMessage: chatGPTStreamError(raw) };
 				output.push({ type: "error", reason: partial.stopReason as "error" | "aborted", error: partial });
 			} finally { release(); output.end(); }
 		})();
