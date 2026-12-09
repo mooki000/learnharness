@@ -36,6 +36,7 @@ import {
 	COMPACTION_RESERVE_TOKENS,
 	estimateContextTokens,
 	estimateTokens,
+	newArchiveMarker,
 	newCompactionMarker,
 	planTreeToText,
 	serializeForSummary,
@@ -45,10 +46,15 @@ import {
 	type LhMessage,
 	type LhMarkerMessage,
 } from "../core/index.ts";
+import { ARCHIVE_MAX_FRAMES, archiveBudgetTokens, archiveMarkerContent, archiveRefOf, archiveStartLabel, archiveSummaryOf, archiveTokens, type ArchiveRef } from "../core/archive.ts";
+import { toArchiveMessages } from "../core/archive-messages.ts";
+import { COMPACTED_HISTORY_HEADER } from "../core/contracts/chat.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
 import type { PiEngine } from "../agent/models.ts";
 import { runSubagent } from "../agent/subagents/pi-run.ts";
+import { newArchiveId, pruneChatArchives, writeChatArchive } from "../store/chat-archives.ts";
+import type { PageRenderer } from "./snapcompact.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
 
 /** The summarizer's system prompt — server-owned operational framing,
@@ -122,6 +128,9 @@ export interface CompactionDeps {
 	projectMessages?: (record: ChatRecord) => readonly LhMessage[];
 	/** Injectable summarizer (tests); default = the sub-agent one-shot. */
 	summarize?: Summarizer;
+	/** FORK: draws the old part as page images (server/snapcompact.ts). Absent = summaries only,
+	 *  exactly as before. A failure of any kind falls back to the summary too. */
+	renderPages?: PageRenderer;
 }
 
 // ─── the registry (module-global on globalThis, jobs.ts's pattern) ─────────
@@ -170,15 +179,21 @@ export function effectiveThresholdTokens(settingTokens: number | undefined, cont
  *  CUT-HONORED projection (never the dropped span) plus the additive
  *  prompt term the anchor would have covered. Supplying a model opts into
  *  reasoning-aware estimates; the service supplies it only when enabled. */
-export function projectedContextTokens(messages: readonly LhMessage[], systemPromptTokens: number, model?: PiEngine["model"], density = 1): number {
+export function projectedContextTokens(messages: readonly LhMessage[], systemPromptTokens: number, model?: PiEngine["model"], density = 1, imageInput = true): number {
 	const est = estimateContextTokens(messages, model);
 	// FORK: only what the provider has not counted yet is scaled (see estimateDensity).
 	if (est.lastUsageIndex !== null) return est.usageTokens + Math.ceil(est.trailingTokens * density);
-	const unanchored = estimateTokens(toLlmMessages(messages as readonly AgentMessage[]) as unknown as readonly LhMessage[], model) + systemPromptTokens;
+	// FORK: the archived pages of the active marker are not in the record. They are priced as the
+	// renderer priced them. A copy of the history that already carries them (a request being
+	// checked) is estimated without them, so they are not counted twice.
+	const active = activeCompactionOf(messages);
+	const archive = active ? archiveRefOf(active.details) : undefined;
+	const bare = active?.lhArchive ? messages.map((message) => (message === active ? { ...active, lhArchive: undefined } : message)) : messages;
+	const unanchored = estimateTokens(toLlmMessages(bare as readonly AgentMessage[]) as unknown as readonly LhMessage[], model) + systemPromptTokens;
 	// Right after a compaction the upstream estimate stands: scaling it could cross a small
 	// threshold again before the next reply gives a real count. A session with no reply yet
 	// has nothing but the estimate, so there it is scaled.
-	return messages.some((message) => message.role === "assistant") ? unanchored : Math.ceil(unanchored * density);
+	return (messages.some((message) => message.role === "assistant") ? unanchored : Math.ceil(unanchored * density)) + archiveTokens(archive, imageInput);
 }
 
 /** FORK: how many times denser than four characters a token the request model's tokenizer
@@ -192,12 +207,210 @@ export function estimateDensity(model: { api?: string } | undefined): number {
 	return model?.api === "anthropic-messages" ? 2 : 1;
 }
 
+/** FORK: whether the model takes images, so it can read archived pages. */
+export function readsImages(model: { input?: readonly string[] } | undefined): boolean {
+	return model?.input?.includes("image") ?? false;
+}
+
 // ─── the compaction run ─────────────────────────────────────────────────────
 
+/** What one compaction run knows before it writes anything. */
+interface CompactionRun {
+	messages: readonly LhMessage[];
+	record: ChatRecord;
+	cut: number;
+	tokensBefore: number;
+	previous: ReturnType<typeof activeCompactionOf>;
+	prevKept: number;
+}
+
+/** Where a summary of the part before the cut starts, and the summary that already covers what
+ *  comes before that. The previous kept boundary for an ordinary marker; the first archived
+ *  message for an archive marker (its pages are about to leave the model's view, so the
+ *  summary must take them in, with the summary of whatever lay before the pages). */
+function summaryBase(messages: readonly LhMessage[], previous: CompactionRun["previous"], prevKept: number): { start: number; prior: string | null } {
+	if (!previous) return { start: 0, prior: null };
+	const archive = archiveRefOf(previous.details);
+	if (archive) {
+		const first = messages.findIndex((m) => m.id === archive.firstMessageId);
+		if (first >= 0) return { start: first, prior: archiveSummaryOf(previous.content) };
+	}
+	return prevKept > 0 ? { start: prevKept, prior: previous.content } : { start: 0, prior: null };
+}
+
+/** The summarizer's prompt for a span, the prior summary carried forward. */
+function summaryPrompt(deps: CompactionDeps, run: CompactionRun, span: readonly LhMessage[], priorSummary: string | null): string {
+	// The separately supplied prior summary replaces all summary markers
+	// in this span. Without a resolved prior boundary, retain the existing
+	// legacy fallback rather than silently discarding summary-only context.
+	// An archive marker's own text only says its pages are missing: never part of a summary input.
+	const summaryMessages = span.filter((m) => m.role !== "custom" || m.customType !== "compaction" || (!priorSummary && !archiveRefOf(m.details)));
+	const spanText = serializeForSummary(summaryMessages);
+	const fullSpan = priorSummary ? `[SYSTEM NOTE — prior compaction summary, still authoritative where not superseded]\n${priorSummary}\n\n${spanText}` : spanText;
+	return buildCompactionPrompt({
+		spanText: fullSpan,
+		planTreeText: planTreeToText(run.record.tree, run.messages),
+		kind: deps.kind,
+	});
+}
+
+/** Write the marker where the summarized chat ended, so the result matches compacting first and
+ *  acting after (#518), then the usage of the summary call, if there was one, and notify. */
+function commitMarker(deps: CompactionDeps, chatId: string, current: ChatRecord, end: number, marker: LhMarkerMessage, at: string, usage: Usage | null): void {
+	deps.chatStore.saveMessages(chatId, [...current.messages.slice(0, end), marker, ...current.messages.slice(end)]);
+	// The money channel: the summary is a real model call on the
+	// session's own engine — its usage keys to the marker (provenance:
+	// the transcript shows the compaction divider at the marker).
+	if (usage) {
+		deps.chatStore.appendTurnUsage(chatId, {
+			id: crypto.randomUUID(),
+			messageId: marker.id,
+			at,
+			model: deps.modelId,
+			steps: [
+				{
+					inputTokens: usage.input,
+					outputTokens: usage.output,
+					cacheReadTokens: usage.cacheRead,
+					cacheWriteTokens: usage.cacheWrite,
+					cacheWrite1hTokens: usage.cacheWrite1h ?? 0,
+					reasoningTokens: usage.reasoning ?? 0,
+				},
+			],
+		});
+	}
+	// Notify-then-fetch: the record gained the marker (the client's
+	// dividers appear) and the status event ends the send gate.
+	emit("record-changed", { chatId });
+}
+
+/** One clear line when archiving was not used and the summary takes over. */
+function archiveFallback(chatId: string, why: string): false {
+	console.warn(`[chat ${chatId}] snapcompact: ${why} — summarizing instead`);
+	return false;
+}
+
+/**
+ * FORK: keep the old part as page images. Returns true when the marker was written, false when
+ * nothing was changed and the caller should summarize as before. Never throws for a renderer
+ * or storage problem: those fall back.
+ *
+ * The whole span before the kept tail is read from the record again every time (old pages are
+ * never carried forward). If it needs more than the budget (a share of the threshold, and at
+ * most ARCHIVE_MAX_FRAMES pages) the renderer draws the newest part that fits and the older
+ * part is covered by the usual summary of just that part.
+ */
+async function compactToPages(deps: CompactionDeps, chatId: string, run: CompactionRun, render: PageRenderer): Promise<boolean> {
+	const { model } = deps.engine;
+	if (!readsImages(model)) return archiveFallback(chatId, "the conversation model cannot read images");
+	const { messages, cut } = run;
+	const source = toArchiveMessages(messages.slice(0, cut));
+	if (source.messages.length === 0) return archiveFallback(chatId, "nothing before the cut can be printed");
+
+	let rendered;
+	try {
+		rendered = await render({
+			messages: source.messages,
+			model: { api: model.api, provider: model.provider, id: model.id },
+			maxFrames: ARCHIVE_MAX_FRAMES,
+			maxTokens: archiveBudgetTokens(deps.thresholdTokens),
+		});
+	} catch (err) {
+		return archiveFallback(chatId, `the page renderer failed (${err instanceof Error ? err.message : String(err)})`);
+	}
+	if (rendered.frames.length === 0 || rendered.from >= source.messages.length) return archiveFallback(chatId, "the page renderer drew no pages");
+	const firstIndex = source.sources[rendered.from]!;
+	const lastIndex = source.sources[source.messages.length - 1]!;
+
+	// The part older than the pages, if the pages did not take everything: summarized as before.
+	let summary: string | null = null;
+	let usage: Usage | null = null;
+	if (firstIndex > 0) {
+		const base = summaryBase(messages, run.previous, run.prevKept);
+		// The old summary already covers all of it. Its header said "history compacted"; the marker has its own.
+		if (firstIndex <= base.start) summary = base.prior?.startsWith(COMPACTED_HISTORY_HEADER) ? base.prior.slice(COMPACTED_HISTORY_HEADER.length).trim() : base.prior;
+		else {
+			try {
+				const prompt = summaryPrompt(deps, run, messages.slice(base.start, firstIndex), base.prior);
+				const result = await (deps.summarize ?? subagentSummarizer)(prompt, deps.engine);
+				summary = result.summary.trim();
+				usage = result.usage;
+			} catch (err) {
+				return archiveFallback(chatId, `the summary of the part before the pages failed (${err instanceof Error ? err.message : String(err)})`);
+			}
+			if (!summary) return archiveFallback(chatId, "the summary of the part before the pages was empty");
+		}
+	}
+
+	const archiveId = newArchiveId();
+	const startsAt = archiveStartLabel(messages[firstIndex]!.timestamp);
+	const ref: ArchiveRef = {
+		id: archiveId,
+		frames: rendered.frames.length,
+		tokens: rendered.frames.reduce((sum, frame) => sum + frame.tokens, 0),
+		chars: rendered.chars,
+		firstMessageId: messages[firstIndex]!.id,
+		lastMessageId: messages[lastIndex]!.id,
+		...(startsAt ? { startsAt } : {}),
+		model: deps.modelId,
+	};
+	const details: CompactionDetails & { archive: ArchiveRef } = {
+		firstKeptMessageId: messages[cut]!.id,
+		tokensBefore: run.tokensBefore,
+		model: deps.modelId,
+		at: new Date().toISOString(),
+		archive: ref,
+	};
+	const marker = newArchiveMarker(archiveMarkerContent(ref, summary), details);
+	// Re-read: the learner may skip or toggle while the pages are drawn. No await from here to the
+	// save, so a chat deleted meanwhile leaves no archive behind.
+	const current = deps.chatStore.getChat(chatId);
+	if (!current) throw new Error(`Chat not found: ${chatId}`);
+	try {
+		writeChatArchive(chatId, { version: 1, id: archiveId, createdAt: details.at, frames: rendered.frames, text: rendered.text });
+	} catch (err) {
+		return archiveFallback(chatId, `the archive could not be stored (${err instanceof Error ? err.message : String(err)})`);
+	}
+	commitMarker(deps, chatId, current, messages.length, marker, details.at, usage);
+	pruneChatArchives(chatId, archiveId); // an older marker's pages are never read again
+	console.info(
+		`[chat ${chatId}] compaction archived ${ref.frames} pages (${ref.tokens} tokens, ${ref.chars} characters)` +
+			`${firstIndex > 0 ? `; the part before them was summarized` : ""}`,
+	);
+	return true;
+}
+
+/** The summary: the compaction as it always was. */
+async function compactToSummary(deps: CompactionDeps, chatId: string, run: CompactionRun): Promise<void> {
+	const { messages, cut } = run;
+	const { start: spanStart, prior: priorSummary } = summaryBase(messages, run.previous, run.prevKept);
+	const prompt = summaryPrompt(deps, run, messages.slice(spanStart, cut), priorSummary);
+	const summarize = deps.summarize ?? subagentSummarizer;
+	const { summary, usage } = await summarize(prompt, deps.engine);
+	const trimmed = summary.trim();
+	if (!trimmed) return; // an empty summary is a refusal artifact — leave the record honest
+
+	const firstKept = messages[cut]!;
+	const details: CompactionDetails = {
+		firstKeptMessageId: firstKept.id,
+		tokensBefore: run.tokensBefore,
+		model: deps.modelId,
+		at: new Date().toISOString(),
+	};
+	const marker = newCompactionMarker(trimmed, details);
+	// Re-read: the learner may skip or toggle while the summary runs.
+	// The marker goes where the summarized chat ended, so the result
+	// matches compacting first and acting after (#518).
+	const current = deps.chatStore.getChat(chatId);
+	if (!current) throw new Error(`Chat not found: ${chatId}`);
+	commitMarker(deps, chatId, current, messages.length, marker, details.at, usage);
+}
+
 /** Run one compaction for the chat (the registry mutex is HELD by the
- *  caller — ensureCompacted). Reads the record fresh, cuts, summarizes,
- *  inserts the marker after the summarized messages, records usage,
- *  notifies. Never throws upward past the registry cleanup. */
+ *  caller — ensureCompacted). Reads the record fresh, cuts, then keeps the old part as
+ *  page images when a renderer is configured and answers, else summarizes it; inserts the
+ *  marker after the summarized messages, records usage, notifies. Never throws upward past
+ *  the registry cleanup. */
 async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 	// The actual start seam, shared by preflight, background, and manual
 	// callers. An earlier request check is insufficient: a competing answer
@@ -209,7 +422,7 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 	if (!record) return;
 	const messages = record.messages;
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
-	const tokensBefore = projectedContextTokens(deps.projectMessages?.(record) ?? messages, deps.systemPromptTokens, model, estimateDensity(deps.engine.model));
+	const tokensBefore = projectedContextTokens(deps.projectMessages?.(record) ?? messages, deps.systemPromptTokens, model, estimateDensity(deps.engine.model), readsImages(deps.engine.model));
 	if (tokensBefore <= deps.thresholdTokens) return; // settled beneath while we waited
 
 	const cut = compactionCutIndex(messages, undefined, model);
@@ -232,79 +445,11 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 		return;
 	}
 
-	// The span: from the PREVIOUS kept boundary through the cut.
-	let spanStart = 0;
-	let priorSummary: string | null = null;
-	if (previous && prevKept > 0) {
-		spanStart = prevKept;
-		priorSummary = previous.content;
-	}
-	const span = messages.slice(spanStart, cut);
-	// The separately supplied prior summary replaces all summary markers
-	// in this span. Without a resolved prior boundary, retain the existing
-	// legacy fallback rather than silently discarding summary-only context.
-	const summaryMessages = priorSummary
-		? span.filter((m) => m.role !== "custom" || m.customType !== "compaction")
-		: span;
-	let prompt: string;
-	try {
-		const spanText = serializeForSummary(summaryMessages);
-		const fullSpan = priorSummary ? `[SYSTEM NOTE — prior compaction summary, still authoritative where not superseded]\n${priorSummary}\n\n${spanText}` : spanText;
-
-		prompt = buildCompactionPrompt({
-			spanText: fullSpan,
-			planTreeText: planTreeToText(record.tree, messages),
-			kind: deps.kind,
-		});
-	} catch (err) {
-		console.error(`[chat ${chatId}] compaction failed:`, err);
-		return;
-	}
-
+	const run: CompactionRun = { messages, record, cut, tokensBefore, previous, prevKept };
 	emit("compaction-changed", { chatId, running: true });
 	try {
-		const summarize = deps.summarize ?? subagentSummarizer;
-		const { summary, usage } = await summarize(prompt, deps.engine);
-		const trimmed = summary.trim();
-		if (!trimmed) return; // an empty summary is a refusal artifact — leave the record honest
-
-		const firstKept = messages[cut]!;
-		const details: CompactionDetails = {
-			firstKeptMessageId: firstKept.id,
-			tokensBefore,
-			model: deps.modelId,
-			at: new Date().toISOString(),
-		};
-		const marker = newCompactionMarker(trimmed, details);
-		// Re-read: the learner may skip or toggle while the summary runs.
-		// The marker goes where the summarized chat ended, so the result
-		// matches compacting first and acting after (#518).
-		const current = deps.chatStore.getChat(chatId);
-		if (!current) throw new Error(`Chat not found: ${chatId}`);
-		const end = messages.length;
-		deps.chatStore.saveMessages(chatId, [...current.messages.slice(0, end), marker, ...current.messages.slice(end)]);
-		// The money channel: the summary is a real model call on the
-		// session's own engine — its usage keys to the marker (provenance:
-		// the transcript shows the compaction divider at the marker).
-		deps.chatStore.appendTurnUsage(chatId, {
-			id: crypto.randomUUID(),
-			messageId: marker.id,
-			at: details.at,
-			model: deps.modelId,
-			steps: [
-				{
-					inputTokens: usage.input,
-					outputTokens: usage.output,
-					cacheReadTokens: usage.cacheRead,
-					cacheWriteTokens: usage.cacheWrite,
-					cacheWrite1hTokens: usage.cacheWrite1h ?? 0,
-					reasoningTokens: usage.reasoning ?? 0,
-				},
-			],
-		});
-		// Notify-then-fetch: the record gained the marker (the client's
-		// dividers appear) and the status event ends the send gate.
-		emit("record-changed", { chatId });
+		if (deps.renderPages && (await compactToPages(deps, chatId, run, deps.renderPages))) return;
+		await compactToSummary(deps, chatId, run);
 	} catch (err) {
 		// A failed compaction leaves the record untouched — the next
 		// turn-start gate retries (the same self-healing law as the
@@ -339,7 +484,7 @@ export async function ensureCompacted(deps: CompactionDeps, chatId: string): Pro
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
-	if (projectedContextTokens(deps.projectMessages?.(record) ?? record.messages, deps.systemPromptTokens, model, estimateDensity(deps.engine.model)) <= deps.thresholdTokens) return;
+	if (projectedContextTokens(deps.projectMessages?.(record) ?? record.messages, deps.systemPromptTokens, model, estimateDensity(deps.engine.model), readsImages(deps.engine.model)) <= deps.thresholdTokens) return;
 	const admitted = state().inFlight.get(chatId);
 	if (admitted) {
 		await admitted;
@@ -368,7 +513,7 @@ export function kickCompaction(buildDeps: () => CompactionDeps | null, chatId: s
 	if (!deps || deps.canStart?.() === false) return;
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
-	if (projectedContextTokens(record.messages, deps.systemPromptTokens, deps.includeReasoning ? deps.engine.model : undefined, estimateDensity(deps.engine.model)) <= deps.thresholdTokens) return;
+	if (projectedContextTokens(record.messages, deps.systemPromptTokens, deps.includeReasoning ? deps.engine.model : undefined, estimateDensity(deps.engine.model), readsImages(deps.engine.model)) <= deps.thresholdTokens) return;
 	const run = compact(deps, chatId);
 	state().inFlight.set(chatId, run);
 	void run.finally(() => {

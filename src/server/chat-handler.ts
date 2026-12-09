@@ -60,7 +60,9 @@ import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-ser
 import { hasProbeDone, hasUnresolvedQuestion, pendingPluginQuestionOf, pluginQuestionCallsOf, questionCallsOf, withAnswerContext, withTurnContext } from "../core/native-messages.ts";
 import { samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
 import { composeInstructions } from "../agent/teacher-agent.ts";
-import { ensureCompacted, kickCompaction, effectiveThresholdTokens, estimateDensity, projectedContextTokens, compactionInFlight } from "./compaction.ts";
+import { ensureCompacted, kickCompaction, effectiveThresholdTokens, estimateDensity, projectedContextTokens, compactionInFlight, readsImages } from "./compaction.ts";
+import { snapcompactFromEnv, withArchivePages } from "./snapcompact.ts";
+import { archiveBudgetTokens } from "../core/archive.ts";
 import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
@@ -406,7 +408,7 @@ export async function handleChatInput(
 		const reportHistory = saved.length ? [...saved, ...live.filter((message) => !savedIds.has(message.id))] : live;
 		const window = sideContextWindow(reportHistory, conversationEngine.model, contextWindow, input.type === "retry");
 		const budget = window === undefined ? thresholdTokens : Math.max(1, window - Math.min(COMPACTION_RESERVE_TOKENS, conversationEngine.model.maxTokens));
-		return projectedContextTokens(live, systemPromptTokens, estimateModel, estimateDensity(conversationEngine.model)) <= budget;
+		return projectedContextTokens(live, systemPromptTokens, estimateModel, estimateDensity(conversationEngine.model), readsImages(conversationEngine.model)) <= budget;
 	};
 	const sideBudgetError = () => new Error(SIDE_CONTEXT_BUDGET_ERROR);
 	const beforeCompaction = record.messages;
@@ -420,6 +422,7 @@ export async function handleChatInput(
 			includeReasoning: effective.compaction.includeReasoning,
 			thresholdTokens,
 			systemPromptTokens,
+			renderPages: snapcompactFromEnv(),
 			projectMessages: (current) => {
 				try {
 					if (input.type === "plugin-question-answer" || input.type === "plugin-problem-submission") {
@@ -645,7 +648,13 @@ export async function handleChatInput(
 	// tail to start continue(), so its temporary history omits the trailing
 	// failures only. Count that SAME temporary prefix at settlement, or the
 	// retained failures would make persistTurn skip genuinely new output.
-	const agentMessages = input.type === "retry" ? merged.filter((m) => !retryOmissions.has(m.id)) : merged;
+	const historyMessages = input.type === "retry" ? merged.filter((m) => !retryOmissions.has(m.id)) : merged;
+	// FORK: the archived pages of a compaction ride this turn's history in memory only. `merged`,
+	// the record, never holds them. A model without image input gets the archive text instead.
+	const agentMessages = withArchivePages(chatId, historyMessages, {
+		imageInput: readsImages(conversationEngine.model),
+		maxTextChars: Math.floor((archiveBudgetTokens(thresholdTokens) * 4) / estimateDensity(conversationEngine.model)),
+	});
 	const stagedAutomatic = isSubscriptionProvider(conversation.provider) && input.type === "steers";
 	let persistBaseCount = stagedAutomatic ? record.messages.length : agentMessages.length;
 	try {
@@ -992,6 +1001,7 @@ export async function handleChatInput(
 								catalogContextLimits().get(kickModelId),
 							),
 							systemPromptTokens: Math.ceil(composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher").length / 4),
+							renderPages: snapcompactFromEnv(),
 						};
 					}, chatId);
 			},

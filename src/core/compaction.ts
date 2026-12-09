@@ -38,6 +38,7 @@ import type { PlanTree } from "./contracts/plan.ts";
 import { derivePlanStatusesLh, derivedNodeStatus } from "./contracts/plan.ts";
 import { COMPACTED_HISTORY_HEADER } from "./contracts/chat.ts";
 import type { LhMessage, LhMarkerMessage } from "./native-messages.ts";
+import type { ArchiveRef } from "./archive.ts";
 import { newMessageId } from "./native-messages.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model, ToolResultMessage, SystemMessage } from "@earendil-works/pi-ai";
@@ -275,6 +276,9 @@ export interface CompactionDetails {
 	model?: string;
 	/** ISO timestamp of the compaction moment. */
 	at: string;
+	/** FORK: set when the old part was kept as page images (core/archive.ts) instead of
+	 * being replaced by a summary alone. */
+	archive?: ArchiveRef;
 }
 
 /** Build the compaction marker. Content is the FULL model-facing text
@@ -282,15 +286,17 @@ export interface CompactionDetails {
  * record at the compaction MOMENT (near the transcript end), while the
  * cut it names sits deep in history: the UI renders both places. */
 export function newCompactionMarker(summary: string, details: CompactionDetails): LhMarkerMessage {
-	return {
-		id: newMessageId(),
-		role: "custom",
-		customType: "compaction",
-		content: `${COMPACTED_HISTORY_HEADER}\n\n${summary.trim()}`,
-		display: true,
-		details,
-		timestamp: Date.now(),
-	};
+	return markerOf(`${COMPACTED_HISTORY_HEADER}\n\n${summary.trim()}`, details);
+}
+
+/** FORK: the marker of a compaction that kept page images. `content` is its text form
+ * (archiveMarkerContent), which the model reads when the pages cannot be attached. */
+export function newArchiveMarker(content: string, details: CompactionDetails & { archive: ArchiveRef }): LhMarkerMessage {
+	return markerOf(content, details);
+}
+
+function markerOf(content: string, details: CompactionDetails): LhMarkerMessage {
+	return { id: newMessageId(), role: "custom", customType: "compaction", content, display: true, details, timestamp: Date.now() };
 }
 
 /** The ACTIVE compaction marker: the newest one with a retained-message

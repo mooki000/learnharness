@@ -48,6 +48,7 @@ import {
 } from "./contracts/chat.ts";
 import { compactAnswerForModel, type QuestionAnswerData } from "./question-core.ts";
 import { activeCompactionOf, keptIndexFor } from "./compaction.ts";
+import { archiveHeadContent, archiveRefOf, type ArchiveWire } from "./archive.ts";
 import { parseQuestionInput } from "./tool-parts.ts";
 import { expandCitationsForModel } from "./citations.ts";
 import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation, samePluginQuestionOccurrence, type PluginQuestionAnnotationRead, type PluginQuestionOccurrence, type PluginQuestionOccurrenceMap, type PluginQuestionSnapshot } from "./plugin-questions.ts";
@@ -92,6 +93,10 @@ export interface LhMarkerMessage {
 	 * native model blocks; its content string remains the text authority. */
 	details: unknown;
 	timestamp: number;
+	/** FORK: the archived pages (or archive text) of a compaction marker, attached in memory
+	 * just before a turn (server/snapcompact.ts) and never persisted. The wire seam sends
+	 * them as the head in place of the marker's own text (core/archive.ts). */
+	lhArchive?: ArchiveWire;
 }
 
 declare module "@earendil-works/pi-agent-core" {
@@ -705,7 +710,8 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 			start = kept;
 			head = {
 				role: "user",
-				content: [{ type: "text", text: active.content }],
+				// FORK: archived pages, when the server attached them; else the marker's own text.
+				content: active.lhArchive ? archiveHeadContent(active.content, archiveRefOf(active.details), active.lhArchive) : [{ type: "text", text: active.content }],
 				timestamp: active.timestamp,
 			};
 		}
