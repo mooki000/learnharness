@@ -22,7 +22,19 @@ export function chatGPTStreamError(message: string): string {
 	if (/cancel|abort|closed|disconnect/i.test(message)) return "ChatGPT request cancelled or connection closed. No API-key fallback was used.";
 	if (/catalog|model/.test(message)) return "The selected model is unavailable for this ChatGPT account. Refresh Providers and explicitly choose an available model. No API-key fallback was used.";
 	if (/incomplete|terminal|interrupted|stop reason/.test(message)) return "ChatGPT returned an incomplete response. Retry when ready; no API-key fallback was used.";
-	return "ChatGPT request failed. Check your connection and ChatGPT usage, then retry. No API-key fallback was used.";
+	return UNRECOGNISED;
+}
+const UNRECOGNISED = "ChatGPT request failed. Check your connection and ChatGPT usage, then retry. No API-key fallback was used.";
+
+/** What the server log may say about a failure no rule above recognised. A provider's error text can
+ * echo the request (private lesson text) and credentials, so of it only the HTTP status and code-like
+ * words are kept; the app's own refusals are short fixed sentences and are kept, minus addresses and
+ * anything long enough to be a credential. */
+export function chatGPTFailureForLog(message: string, fromProvider: boolean): string {
+	if (!fromProvider) return message.replace(/\S+@\S+/g, "…").replace(/\S{24,}/g, "…").replace(/\s+/g, " ").slice(0, 200) || "(no message)";
+	const status = /\b([1-5]\d\d)\b/.exec(message)?.[1];
+	const codes = [...new Set(message.match(/\b[a-z]+(?:_[a-z0-9]+){1,5}\b/g) ?? [])].slice(0, 4);
+	return ["provider error", status ? `status ${status}` : "", codes.length ? `codes ${codes.join(", ")}` : "", `${message.length} characters`].filter(Boolean).join("; ");
 }
 
 /** Restrict the body at the final payload seam, even if caller samplingParams add fields. */
@@ -98,6 +110,7 @@ export function chatGPTStream(background: () => boolean, lifecycle?: ChatGPTDisp
 			let scope: AdmissionScope | undefined;
 			let committed = false;
 			let terminal = false;
+			let fromProvider = false;
 			const check = () => { if (signal.aborted || !scope || !chatGPTScopeCurrent(scope)) throw new Error("cancelled or catalog authority changed"); };
 			try {
 				if (logicalModel.provider !== "chatgpt") throw new Error("ChatGPT account catalog has no selected model");
@@ -143,10 +156,11 @@ export function chatGPTStream(background: () => boolean, lifecycle?: ChatGPTDisp
 					// Copy the message, not its tool/reasoning blocks: IDs/signatures remain byte-for-byte intact.
 					partial = { ...message, provider: "chatgpt" };
 					if (event.type === "done") {
-						if (!completed || failure) throw new Error(failure || "missing terminal response.completed");
+						if (!completed || failure) { fromProvider = true; throw new Error(failure || "missing terminal response.completed"); }
 						terminal = true;
 						output.push({ ...event, message: partial });
 					} else if (event.type === "error") {
+						fromProvider = true;
 						throw new Error(failure || event.error.errorMessage || "ChatGPT stream error");
 					} else output.push({ ...event, partial });
 				}
@@ -154,10 +168,11 @@ export function chatGPTStream(background: () => boolean, lifecycle?: ChatGPTDisp
 				if (terminal) return;
 				if (!committed) lifecycle?.noDispatch(await chatGPTDenial(scope, controller, options?.signal?.aborted === true, purpose));
 				const raw = err instanceof Error ? err.message : "";
-				// The learner sees one fixed sentence per cause. The provider's own words go to
-				// the log: without them an unknown cause cannot be told from a usage limit.
-				if (!signal.aborted) console.error(`[chatgpt] ${purpose ? "background" : "chat"} request for ${logicalModel.id} failed: ${raw.replace(/\s+/g, " ").slice(0, 400) || "(no message)"}`);
-				partial = { ...partial, stopReason: signal.aborted ? "aborted" : "error", errorMessage: chatGPTStreamError(raw) };
+				const shown = chatGPTStreamError(raw);
+				// A recognised cause is named in what the learner reads. An unrecognised one was
+				// written nowhere, so a failing background job could not be diagnosed.
+				if (!signal.aborted && shown === UNRECOGNISED) console.error(`[chatgpt] ${purpose ? "background" : "chat"} request for ${logicalModel.id} failed, cause not recognised: ${chatGPTFailureForLog(raw, fromProvider)}`);
+				partial = { ...partial, stopReason: signal.aborted ? "aborted" : "error", errorMessage: shown };
 				output.push({ type: "error", reason: partial.stopReason as "error" | "aborted", error: partial });
 			} finally { release(); output.end(); }
 		})();

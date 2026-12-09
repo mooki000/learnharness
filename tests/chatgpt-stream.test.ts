@@ -8,7 +8,7 @@ import path from "node:path";
 import { backgroundCaptureDir, backgroundCaptureStream, createBackgroundCapture } from "../src/agent/background-capture.ts";
 import { piModels, piEngineForSpec } from "../src/agent/models.ts";
 import { chatGPTAbortController, chatGPTModels, refreshChatGPTModels } from "../src/agent/chatgpt-bridge.ts";
-import { CHATGPT_IMAGE_BYTE_BUDGET, chatGPTHistory, chatGPTPayload, chatGPTStreamError, trimChatGPTImagesToBudget } from "../src/agent/chatgpt-stream.ts";
+import { CHATGPT_IMAGE_BYTE_BUDGET, chatGPTHistory, chatGPTPayload, chatGPTStreamError, trimChatGPTImagesToBudget, chatGPTFailureForLog } from "../src/agent/chatgpt-stream.ts";
 import { resolveConversationSpec } from "../src/core/settings-resolution.ts";
 import { refreshConnectionCatalog } from "../src/server/model-catalog.ts";
 import { parseSettingsBody } from "../src/server/settings-body.ts";
@@ -198,6 +198,12 @@ test("request-too-large errors are actionable without echoing provider details",
 	assert.equal(result.stopReason, "error");
 	assert.equal(result.errorMessage, expected);
 	assert.equal(logged.mock.callCount(), 0, "provider error must not be logged");
+});
+
+test("an unrecognised failure is logged without the provider's text", () => {
+	const provider = chatGPTFailureForLog('400 {"error":{"code":"usage_limit_reached","message":"private scratch lesson","token":"scratch-oauth-only-0123456789abcdef"}}', true);
+	assert.equal(provider, "provider error; status 400; codes usage_limit_reached; 125 characters");
+	assert.equal(chatGPTFailureForLog("Sign-in for someone@example.com failed with 0123456789abcdef0123456789abcdef", false), "Sign-in for … failed with …");
 });
 
 test("OAuth failure and background denial NEVER use ambient OPENAI_API_KEY", async () => {
