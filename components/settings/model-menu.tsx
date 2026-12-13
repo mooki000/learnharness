@@ -136,7 +136,11 @@ export function ModelMenuList({
 					</span>
 					<span className="flex items-center justify-between gap-2 text-muted-foreground">
 						<span className="truncate">{subscriptionLabel(`${m.provider}:${m.id}`) ? `${subscriptionLabel(`${m.provider}:${m.id}`)} (subscription)` : m.provider} · {m.id}</span>
-						<span className="shrink-0 tabular-nums">{m.contextWindow === null ? "—" : formatTokens(m.contextWindow)}</span>
+						<span className="shrink-0 tabular-nums">
+							{m.contextWindow === null ? "—" : formatTokens(m.contextWindow)}
+							{m.provider === "openai-codex-subscription" && m.contextWindow === 1_000_000 && m.maxTokens !== null
+								? ` · ${formatTokens(m.contextWindow - m.maxTokens)} in` : ""}
+						</span>
 					</span>
 				</>}
 			/>

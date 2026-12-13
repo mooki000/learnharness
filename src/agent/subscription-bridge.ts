@@ -1,4 +1,5 @@
 import type { Api, Model, ModelAuth } from "@earendil-works/pi-ai";
+import { CODEX_PROMPT_LIMIT, extendedCodex } from "../core/compaction.ts";
 import { onWebSubscriptionPacket, webSubscriptionRequest, webSubscriptionsEnabled } from "./subscription-runtime.ts";
 import { NATIVE_SUBSCRIPTIONS, type NativeSubscriptionProviderId, type NativeSubscriptionScope, type NativeSubscriptionSnapshot, type NativeSubscriptionStatus } from "../core/contracts/subscriptions.ts";
 import type { AdmissionScope, NoDispatchKind } from "./chatgpt-request-cycle.ts";
@@ -41,7 +42,12 @@ function accept(state: State, snapshot: NativeSubscriptionSnapshot) {
 		}
 		state.statuses.set(entry.providerId, entry);
 		const descriptor = NATIVE_SUBSCRIPTIONS.find((p) => p.providerId === entry.providerId)!;
-		state.models.set(entry.providerId, entry.available && entry.connected ? (snapshot.models[entry.providerId] ?? []).filter((m) => m.provider === entry.providerId).map((m) => ({ ...m, provider: descriptor.logicalId })) : []);
+		const catalog = entry.available && entry.connected ? snapshot.models[entry.providerId] : undefined;
+		state.models.set(entry.providerId, (catalog ?? []).filter((m) => m.provider === entry.providerId).map((m) => {
+			const logical = { ...m, provider: descriptor.logicalId };
+			if (extendedCodex(logical)) logical.contextWindow = CODEX_PROMPT_LIMIT + m.maxTokens;
+			return logical;
+		}));
 		changed ||= !previous || entry.revision !== previous.revision;
 	}
 	if (changed) notify(state);

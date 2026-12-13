@@ -10,6 +10,8 @@ The denominator follows the selected model's catalog limit. Custom models use th
 
 Changing models keeps the numerator but does not borrow another model's CLI budget. Successful compaction invalidates earlier measurements: `? / maximum` remains until a new qualifying response; CLI budget metadata is invalidated too.
 
+**OpenAI Codex subscription:** the GPT-5.6 and GPT-6 models listed by Codex on 13 December 2026 use the extended 1,000,000-token window (872,000 input, up to 128,000 output). Pi can lower the output cap near a full window. The menu shows the total and input limit. The compaction threshold cannot raise that input limit. If archived pages need to be summarized as text, a large archive is summarized in parts. Long requests can consume more of the plan. ChatGPT and API-key connections keep their separate catalog limits.
+
 ### Observed cache-hit rate
 
 Expanded Session stats shows **Cache hit rate** only after positive cache reads are recorded and inputs are valid. It is a session-wide, prompt-token-weighted ratio, not an average of per-call percentages:

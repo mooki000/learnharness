@@ -117,7 +117,8 @@ export function Home({
 			void begin();
 			return;
 		}
-		void dictation.finish().then(() => begin());
+		// The recorder displays its error; do not start a session with a partial draft.
+		void dictation.finish().then(() => latestBegin.current(), () => {});
 	};
 	const begin = async () => {
 		const t = topicRef.current.trim();
@@ -165,6 +166,9 @@ export function Home({
 			setStartError(true);
 		}
 	};
+	// Mode, picks and model availability can change while speech is pending.
+	const latestBegin = useRef(begin);
+	latestBegin.current = begin;
 
 	return (
 		<div className="relative h-dvh">
@@ -262,9 +266,7 @@ export function Home({
 						defaultDropTarget
 						onKeyDown={(e) => {
 							if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
-							// Esc ends dictation (the dictate decisions: click-again or
-							// Esc) — stopPropagation claims it (keyboard wave A) so
-							// the window chain doesn't also abort a turn.
+							// Esc discards speech without also aborting a turn.
 							if (e.key === "Escape" && dictation.active) {
 								controller?.claimEscape(e);
 								e.preventDefault();

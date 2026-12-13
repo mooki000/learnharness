@@ -125,8 +125,16 @@ export function DraftShell({
 		Array.from(document.querySelectorAll<HTMLElement>('[data-testid="composer"] [data-file-path-input]')),
 		[]);
 	useFieldCycle(cycleComposer);
+	// The recorder holds its original target. Keep the draft and its handlers
+	// current through both recording and the wait for the final transcript.
+	const latest = useRef({ text, onChange, onSend });
+	latest.current = { text, onChange, onSend };
+	const applyDraft = useCallback((value: string) => {
+		latest.current.text = value;
+		latest.current.onChange(value);
+	}, []);
 	const dictation = useDictation({
-		append: (t) => onChange(joinDictation(text, t)),
+		append: (t) => applyDraft(joinDictation(latest.current.text, t)),
 	});
 	// A LIVE dictation keeps the composer sendable ("nothing gets lost"
 	// round, owner 2026-10-01): the spoken text is deferred in the run's
@@ -139,7 +147,8 @@ export function DraftShell({
 	 * re-render cannot eat the dictated tail. */
 	const handleSend = () => {
 		if (dictation.active) {
-			void dictation.finish().then(onSend);
+			// Failed transcription stays visible in the dictation bar, with the draft intact.
+			void dictation.finish().then(() => latest.current.onSend(), () => {});
 			return;
 		}
 		onSend();
@@ -201,7 +210,7 @@ export function DraftShell({
 									<Composer
 										busy={busy}
 										value={text}
-										onChange={onChange}
+										onChange={applyDraft}
 										onSend={handleSend}
 										onStop={() => {}}
 										canSend={canSend}

@@ -5,6 +5,8 @@ import { piModels, piEngineForSpec } from "../src/agent/models.ts";
 import { NATIVE_SUBSCRIPTIONS, type NativeSubscriptionSnapshot } from "../src/core/contracts/subscriptions.ts";
 import { refreshSubscriptionModels, nativeSubscriptionModels, subscriptionAbortController, subscriptionRequest } from "../src/agent/subscription-bridge.ts";
 import { subscriptionHistory } from "../src/agent/subscription-stream.ts";
+import { catalogContextLimits, modelCatalog } from "../src/server/model-catalog.ts";
+import { effectiveThresholdTokens } from "../src/server/compaction.ts";
 import { runSubagent } from "../src/agent/subagents/pi-run.ts";
 import * as fs from "node:fs";
 import os from "node:os";
@@ -46,6 +48,24 @@ test("logical subscription routes are separate catalog entries without rewriting
 		assert(piModels().getModels(p.providerId).every((m) => m.provider === p.providerId));
 	}
 });
+test("the long Codex window reaches the meter and compactor, without expanding ChatGPT or API-key billing", () => {
+	const provider = "openai-codex-subscription";
+	const catalog = modelCatalog().models;
+	const limits = catalogContextLimits();
+	for (const id of ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra"]) {
+		const { model } = piEngineForSpec({ provider, id }, false);
+		assert.equal(catalog.find(m => m.provider === provider && m.id === id)?.contextWindow, 1_000_000);
+		assert.equal(limits.get(`${provider}:${id}`), model.contextWindow);
+		assert.equal(effectiveThresholdTokens(850_000, model.contextWindow, model), 850_000);
+		assert.equal(effectiveThresholdTokens(1_000_000, model.contextWindow, model), 872_000);
+		assert.equal(model.maxTokens, 128_000);
+	}
+	const api = piModels().getModel("openai", "gpt-6.3-astra")!;
+	assert.equal(effectiveThresholdTokens(1_000_000, api.contextWindow, api), api.contextWindow - 16_384);
+	assert.notEqual(api.contextWindow, 1_000_000);
+	assert.equal(effectiveThresholdTokens(1_000_000, 500_000, { ...api, provider: "chatgpt", maxTokens: 4096 }), 500_000 - 16_384);
+});
+
 test("GPT-6.3 Astra uses Codex at max effort even when the OpenAI API model has the same id", async () => {
 	const id = "gpt-6.3-astra";
 	assert.equal(piModels().getModel("openai", id)?.api, "openai-responses");

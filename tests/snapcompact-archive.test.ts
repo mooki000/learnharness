@@ -294,6 +294,55 @@ describe("archive compaction", () => {
 		assert.match(lines[0]!, /cannot read images/);
 	});
 
+	it("folds an expanded archive into bounded Codex requests, without losing the tail or usage", async () => {
+		const { id } = longChat("archive: expanded", messages => {
+			messages.unshift(newUserMessage(`START${"𠮟".repeat(230_000)}END`));
+		});
+		await ensureCompacted(depsOf(id, stubRenderer().render), id);
+		const archive = markerOf(id);
+		assert.ok(archiveRefOf(archive.details));
+		const growth = Array.from({ length: 12 }, (_, i) => exchange(`new${i + 1}`)).flat();
+		chatStore.saveMessages(id, [...chatStore.getChat(id)!.messages, ...growth]);
+		const model = { ...MODEL, provider: "openai-codex-subscription", id: "gpt-6.3-astra", contextWindow: 1_000_000, maxTokens: 128_000 };
+		const prompts: string[] = [];
+		const deps = depsOf(id, stubRenderer({ fail: new Error("offline") }).render, {
+			engine: { model } as never,
+			summarize: async prompt => {
+				prompts.push(prompt);
+				return { summary: `PART ${prompts.length} DONE`, usage: summaryUsage };
+			},
+		});
+		await ensureCompacted(deps, id);
+		assert.ok(prompts.length > 1);
+		for (const [i, prompt] of prompts.entries()) {
+			assert.ok(Buffer.byteLength(prompt) < 872_000);
+			assert.ok(!/[\ud800-\udfff]/u.test(prompt), "no broken surrogate pairs");
+			if (i) assert.ok(prompt.includes(`PART ${i} DONE`));
+		}
+		assert.equal(prompts.join("").split("𠮟").length - 1, 230_000);
+		const marker = markerOf(id);
+		assert.ok(marker.content.endsWith(`PART ${prompts.length} DONE`));
+		assert.equal(chatStore.getChat(id)!.turns?.find(t => t.messageId === marker.id)?.steps.length, prompts.length);
+		assert.ok(!prompts.join("").includes("Learner new12:"), "kept tail is not summarized");
+	});
+
+	it("retains the last archive if a later Codex summary part is empty", async () => {
+		const { id } = longChat("archive: interrupted");
+		await ensureCompacted(depsOf(id, stubRenderer().render), id);
+		const archive = markerOf(id);
+		const growth = Array.from({ length: 15 }, (_, i) => exchange(`new${i + 1}`)).flat();
+		chatStore.saveMessages(id, [...chatStore.getChat(id)!.messages, ...growth]);
+		const model = { ...MODEL, provider: "openai-codex-subscription", id: "gpt-6.3-astra", maxTokens: 128_000 };
+		let calls = 0;
+		await ensureCompacted(depsOf(id, undefined, {
+			engine: { model } as never,
+			summarize: async () => ({ summary: ++calls === 1 ? "partial" : "", usage: summaryUsage }),
+		}), id);
+		assert.equal(calls, 2);
+		assert.equal(markerOf(id).id, archive.id);
+		assert.ok(fs.existsSync(archiveFile(id, archiveRefOf(archive.details)!.id)));
+	});
+
 	it("re-reads the whole span from the record at the next compaction and keeps only the newest archive", async () => {
 		const { id: chatId, messages } = longChat("archive: chained");
 		const stub = stubRenderer();

@@ -14,7 +14,7 @@ import { NATIVE_SUBSCRIPTIONS } from "../src/core/contracts/subscriptions.ts";
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lh-subscription-background-"));
 process.env.LH_DATA_DIR = path.join(directory, "data"); process.env.LH_AUTH_FILE = path.join(directory, "auth.json"); fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
 const { stores } = await import("../src/server/stores.ts");
-const { beginTurn, endTurn } = await import("../src/server/turn-liveness.ts");
+const { beginTurn, endTurn, isTurnRunning } = await import("../src/server/turn-liveness.ts");
 const { deliverJobResult, discardChatDeliveries, listJobs, registerLiveAgent, unregisterLiveAgent, setTurnRunner, settleSteers, steerLiveChat, automaticFollowUpAllowed } = await import("../src/server/jobs.ts");
 const { persistTurn } = await import("../src/server/turn-service.ts");
 const { createProberAgent } = await import("../src/agent/teacher-agent.ts");
@@ -40,6 +40,40 @@ after(() => {
 	if (marker === undefined) delete process.env.LH_DESKTOP_SERVER; else process.env.LH_DESKTOP_SERVER = marker;
 	if (secret === undefined) delete process.env.LH_DESKTOP_API_SECRET; else process.env.LH_DESKTOP_API_SECRET = secret;
 });
+test("Codex refuses an oversized plain paste even without side exchanges or permission for background compaction", async () => {
+	// The handler installs global job hooks on import. Load it only after
+	// the isolated data directory and desktop IPC fixture have been set up.
+	const { handleChatInput } = await import("../src/server/chat-handler.ts");
+	const chat = stores.chatStore.createChat("Long Codex lesson");
+	const id = "gpt-6.3-astra", provider = "openai-codex-subscription";
+	stores.chatStore.saveSettings(chat.id, { model: { provider, id } });
+	const anchor = { ...fauxAssistantMessage("Earlier explanation"), id: "anchor", provider, model: id, api: "openai-codex-responses" };
+	anchor.usage.totalTokens = anchor.usage.input = 849_000;
+	stores.chatStore.saveMessages(chat.id, [anchor]);
+	const send = Object.getOwnPropertyDescriptor(process, "send")!;
+	let leases = 0;
+	Object.defineProperty(process, "send", { configurable: true, value: (message: { op: string; id: string }, callback: () => void) => {
+		if (message.op !== "snapshot") leases++;
+		const snapshot = {
+			statuses: [{ providerId: "openai-codex", available: true, connected: true, pending: false, allowBackgroundUse: false,
+				connectionId: "offline", epoch: 1, authorityRevision: 1, revision: ++revision }],
+			models: { "openai-codex": piModels().getModels("openai-codex") },
+		};
+		queueMicrotask(() => (process.emit as (event: string, value: unknown) => boolean)("message", { ...message, ok: true, value: snapshot }));
+		callback();
+	} });
+	try {
+		const response = await handleChatInput(chat.id, { type: "text", text: "x".repeat(100_000) }, () => assert.fail("no provider turn"));
+		assert.equal(response.status, 400);
+		assert.match((await response.json()).error, /Codex input limit/);
+		assert.equal(leases, 0);
+		assert.equal(isTurnRunning(chat.id), false);
+		assert.deepEqual(stores.chatStore.getChat(chat.id)!.messages.map(m => m.id), ["anchor"]);
+	} finally {
+		Object.defineProperty(process, "send", send);
+	}
+});
+
 for (const p of NATIVE_SUBSCRIPTIONS) for (const revokeAfterQueue of [false, true]) test(`${p.providerId}: foreground survives and automatic queue retains ownership with background ${revokeAfterQueue ? "revoked" : "off"}`, { timeout: 5000 }, async () => {
 	connection(p.providerId, revokeAfterQueue);
 	const chat = stores.chatStore.createChat("Fixture mixed queue"); const model = { ...piModels().getModels(p.providerId)[0]!, provider: p.logicalId };

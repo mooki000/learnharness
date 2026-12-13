@@ -25,6 +25,7 @@ import {
 	type UserSettings,
 } from "../core/settings.ts";
 import type { SettingsStore } from "../core/ports.ts";
+import { isDictationEngineId } from "../core/dictation.ts";
 import { writeFileAtomicSync } from "./atomic-write.ts";
 import { parseFileAccessSettings, type FileAccessSettingsResult } from "../core/file-access.ts";
 
@@ -69,35 +70,51 @@ function settingsAreAbsent(): boolean {
 	}
 }
 
-export function readFileAccessSettings(): FileAccessSettingsResult {
+/** Only a genuinely absent file is the empty legacy record. Malformed or
+ * unreadable records block both file access and implicit cloud routing. */
+function rawPreferences(): unknown {
 	let raw: string;
 	try { raw = fs.readFileSync(SETTINGS_FILE, "utf-8"); }
 	catch (error) {
-		return (error as NodeJS.ErrnoException).code === "ENOENT" && settingsAreAbsent()
-			? { ok: true, settings: { restricted: false, folders: [] } }
-			: { ok: false, error: FILE_ACCESS_ERROR };
+		return (error as NodeJS.ErrnoException).code === "ENOENT" && settingsAreAbsent() ? {} : null;
 	}
-	try { return fileAccessFromRecord(JSON.parse(raw)); }
-	catch { return { ok: false, error: FILE_ACCESS_ERROR }; }
+	try { return JSON.parse(raw); }
+	catch { return null; }
 }
 
-/** The persisted record, or null when none exists (first boot). Runs the
- *  migration chain on every read — cheap: a no-op file check when current. */
-export function readSettings(): UserSettings | null {
+export function readFileAccessSettings(): FileAccessSettingsResult {
+	return fileAccessFromRecord(rawPreferences());
+}
+
+/** Validate the unsanitized routing choice: a genuinely absent engine is
+ * eligible for the legacy Deepgram default; a malformed explicit choice
+ * must never be silently converted to that default. */
+function dictationRoutingValid(raw: unknown): boolean {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+	const dictation = (raw as Record<string, unknown>).dictation;
+	if (dictation === undefined) return true;
+	if (!dictation || typeof dictation !== "object" || Array.isArray(dictation)) return false;
+	const engine = (dictation as Record<string, unknown>).engine;
+	return engine === undefined || isDictationEngineId(engine);
+}
+
+/** One disk snapshot. Keep the ordinary settings API's sanitized defaults,
+ * but report whether the raw engine choice can safely determine audio routing. */
+export function readSettingsSnapshot(): { settings: UserSettings | null; dictationRoutingValid: boolean } {
 	let raw: string;
 	try {
 		raw = fs.readFileSync(SETTINGS_FILE, "utf-8");
-	} catch {
-		return null; // no settings.json yet — first boot, all factory defaults
+	} catch (error) {
+		return { settings: null, dictationRoutingValid: (error as NodeJS.ErrnoException).code === "ENOENT" && settingsAreAbsent() };
 	}
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
 	} catch {
-		return null; // corrupt → first-boot semantics (all factory defaults)
+		return { settings: null, dictationRoutingValid: false };
 	}
 	const record = sanitizeUserSettings(parsed);
-	if (!record) return null;
+	if (!record) return { settings: null, dictationRoutingValid: false };
 	if (!fileAccessFromRecord(parsed).ok) {
 		// Unrelated section writes carry this safe placeholder, not a dropped
 		// malformed policy that would silently restore unrestricted reads.
@@ -106,21 +123,33 @@ export function readSettings(): UserSettings | null {
 	// Version chain (empty today): a future v2 migration slots in here —
 	// `if (record.version > CURRENT_SETTINGS_VERSION) …`. Unknown NEWER
 	// versions pass through untouched (the sanitizer preserved unknowns).
-	return record;
+	return { settings: record, dictationRoutingValid: dictationRoutingValid(parsed) };
+}
+
+/** The persisted record, retaining its historical null/default semantics. */
+export function readSettings(): UserSettings | null {
+	return readSettingsSnapshot().settings;
 }
 
 /** Persist the record (sanitized). Returns what was written. */
 export function writeSettings(raw: unknown): UserSettings {
 	const settings = sanitizeUserSettings(raw);
 	if (!settings) throw new Error("settings record must be a JSON object");
-	if (!readFileAccessSettings().ok && settings.agent?.fileAccess === undefined) {
+	const previous = rawPreferences();
+	if (!fileAccessFromRecord(previous).ok && settings.agent?.fileAccess === undefined) {
 		// A whole-file corruption cannot be carried by readSettings (null).
 		// Saving another preference repairs it into a BLOCKED policy unless
 		// the write explicitly supplies a valid file-access preference.
 		settings.agent = { ...settings.agent, fileAccess: { restricted: true, folders: [] } };
 	}
+	// A missing engine historically opted into Deepgram when a key existed.
+	// Never turn an unrecognized route into that opt-in during an unrelated
+	// save. Null is a disk-only blocked marker, not the original untrusted text.
+	const blocked = settings.dictation?.engine === undefined &&
+		(!dictationRoutingValid(previous) || !dictationRoutingValid(raw));
+	const stored = blocked ? { ...settings, dictation: { ...settings.dictation, engine: null } } : settings;
 	fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
-	writeFileAtomicSync(SETTINGS_FILE, JSON.stringify(settings, null, "\t"), { allowInPlaceFallback: true });
+	writeFileAtomicSync(SETTINGS_FILE, JSON.stringify(stored, null, "\t"), { allowInPlaceFallback: true });
 	return settings;
 }
 

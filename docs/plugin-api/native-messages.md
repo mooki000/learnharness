@@ -27,8 +27,11 @@ export interface LhMarkerMessage {
     display: boolean;
     details: unknown;
     timestamp: number;
+    lhArchive?: ArchiveWire;
 }
 ```
+
+**Related types:** [ArchiveWire](archive.md#archivewire).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -39,6 +42,7 @@ export interface LhMarkerMessage {
 - [display](#lhmarkermessage-display)
 - [details](#lhmarkermessage-details)
 - [timestamp](#lhmarkermessage-timestamp)
+- [lhArchive](#lhmarkermessage-lharchive)
 
 ### LhMarkerMessage id
 
@@ -89,6 +93,16 @@ details: unknown;
 timestamp: number;
 ```
 
+### LhMarkerMessage lhArchive
+
+FORK: the archived pages (or archive text) of a compaction marker, attached in memory
+just before a turn (server/snapcompact.ts) and never persisted. The wire seam sends
+them as the head in place of the marker's own text (core/archive.ts).
+
+```ts
+lhArchive?: ArchiveWire;
+```
+
 ## LhMessage
 
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
@@ -101,6 +115,7 @@ export type LhMessage = (UserMessage | AssistantMessage | ToolResultMessage | Lh
     cliContextWindow?: number;
     lhQuestions?: PluginQuestionOccurrenceMap;
     lhQuestionOccurrence?: PluginQuestionOccurrence;
+    lhContext?: string;
 };
 ```
 
@@ -112,6 +127,7 @@ export type LhMessage = (UserMessage | AssistantMessage | ToolResultMessage | Lh
 - [cliContextWindow](#lhmessage-clicontextwindow)
 - [lhQuestions](#lhmessage-lhquestions)
 - [lhQuestionOccurrence](#lhmessage-lhquestionoccurrence)
+- [lhContext](#lhmessage-lhcontext)
 
 ### LhMessage id
 
@@ -142,4 +158,14 @@ Exact binding for genuine plugin-question results (details stays public envelope
 
 ```ts
 lhQuestionOccurrence?: PluginQuestionOccurrence;
+```
+
+### LhMessage lhContext
+
+FORK: plugin background gathered for this learner message, or for the answer this
+result holds, when it was sent (server/plugin-turn-context.ts). App-only in the record
+and never shown to the learner; the wire seam appends it to the message for the model.
+
+```ts
+lhContext?: string;
 ```

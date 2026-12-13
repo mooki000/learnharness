@@ -19,6 +19,7 @@ import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { useServerEvent } from "@/components/server-events";
+import { claimLiveMicrophone } from "@/components/dictation-state";
 
 const VOICE_STORAGE_KEY = "lh-live-voice";
 const ICE_GATHER_TIMEOUT_MS = 2_000;
@@ -81,7 +82,7 @@ function waitForIceGathering(pc: RTCPeerConnection, timeoutMs: number = ICE_GATH
 	return promise;
 }
 
-async function acquireMicrophone(): Promise<MediaStream> {
+async function acquireMicrophone(isCurrent: () => boolean): Promise<MediaStream> {
 	try {
 		return await navigator.mediaDevices.getUserMedia({
 			audio: {
@@ -92,7 +93,7 @@ async function acquireMicrophone(): Promise<MediaStream> {
 		});
 	} catch (err) {
 		const name = err instanceof Error ? err.name : "";
-		if (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError") {
+		if (isCurrent() && (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError")) {
 			return navigator.mediaDevices.getUserMedia({ audio: true });
 		}
 		throw err;
@@ -141,6 +142,7 @@ export function useLiveVoice({
 	const transcriptGenRef = useRef(0);
 	const generationRef = useRef(0);
 	const startingRef = useRef(false);
+	const releaseMicrophone = useRef<(() => void) | null>(null);
 
 	useEffect(() => {
 		setVoiceState(readStoredVoice());
@@ -233,15 +235,21 @@ export function useLiveVoice({
 		}
 	}, []);
 
-	const stop = useCallback(async () => {
-		generationRef.current += 1;
-		startingRef.current = false;
+	const disconnect = useCallback(async (reconnect?: () => Promise<void>) => {
+		const gen = ++generationRef.current;
+		startingRef.current = !!reconnect;
 		pausedRef.current = false;
 		mutedRef.current = false;
 		const activeId = liveIdRef.current;
 		liveIdRef.current = null;
 		teardownLocal();
-		setServerPhase("idle");
+		// A failed Resume replaces the connection, not the call. Keep the
+		// microphone reserved across the remote close, until End or failure.
+		if (!reconnect) {
+			releaseMicrophone.current?.();
+			releaseMicrophone.current = null;
+		}
+		setServerPhase(reconnect ? "connecting" : "idle");
 		setPaused(false);
 		setMuted(false);
 		if (activeId) {
@@ -252,7 +260,9 @@ export function useLiveVoice({
 				});
 			} catch { /* best-effort remote close */ }
 		}
+		if (reconnect && gen === generationRef.current) await reconnect();
 	}, [chatId, teardownLocal]);
+	const stop = useCallback(() => disconnect(), [disconnect]);
 
 	// Clean up on chat change, unmount, or page unload.
 	useEffect(() => {
@@ -294,13 +304,7 @@ export function useLiveVoice({
 		} catch { /* audio metering is optional */ }
 	}, []);
 
-	const start = useCallback(async () => {
-		if (startingRef.current || pcRef.current) return;
-		if (typeof window === "undefined" || typeof RTCPeerConnection === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-			setError("Live voice requires browser microphone and WebRTC support.");
-			return;
-		}
-		onBeforeStart?.();
+	const connect = useCallback(async () => {
 		startingRef.current = true;
 		const gen = ++generationRef.current;
 		pausedRef.current = false;
@@ -311,7 +315,7 @@ export function useLiveVoice({
 		setMuted(false);
 		setServerPhase("connecting");
 		try {
-			const micStream = await acquireMicrophone();
+			const micStream = await acquireMicrophone(() => generationRef.current === gen);
 			if (generationRef.current !== gen) {
 				for (const track of micStream.getTracks()) track.stop();
 				return;
@@ -362,15 +366,14 @@ export function useLiveVoice({
 
 			if (!res.ok) {
 				const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+				if (generationRef.current !== gen) return;
 				if (res.status === 503 && body.code === "not_connected") {
 					setAvailable(false);
 					setError(LIVE_VOICE_NOT_CONNECTED);
 				} else {
 					setError(body.error || `Live voice failed (${res.status}).`);
 				}
-				teardownLocal();
-				setServerPhase("idle");
-				startingRef.current = false;
+				void stop();
 				return;
 			}
 
@@ -403,12 +406,7 @@ export function useLiveVoice({
 					} else if (event.type === "ended") {
 						if (event.error) setError(event.error);
 						liveIdRef.current = null;
-						pausedRef.current = false;
-						mutedRef.current = false;
-						teardownLocal();
-						setServerPhase("idle");
-						setPaused(false);
-						setMuted(false);
+						void stop();
 					}
 				} catch { /* ignore malformed frame */ }
 			};
@@ -423,11 +421,20 @@ export function useLiveVoice({
 		} catch (err) {
 			if (generationRef.current !== gen) return;
 			setError(formatLiveStartError(err));
-			teardownLocal();
-			setServerPhase("idle");
-			startingRef.current = false;
+			void stop();
 		}
-	}, [chatId, monitorRemoteAudio, onBeforeStart, stop, teardownLocal, voice]);
+	}, [chatId, monitorRemoteAudio, stop, voice]);
+
+	const start = useCallback(async () => {
+		if (releaseMicrophone.current) return;
+		if (typeof window === "undefined" || typeof RTCPeerConnection === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+			setError("Live voice requires browser microphone and WebRTC support.");
+			return;
+		}
+		onBeforeStart?.();
+		releaseMicrophone.current = claimLiveMicrophone();
+		if (releaseMicrophone.current) await connect();
+	}, [connect, onBeforeStart]);
 
 	const togglePause = useCallback(async () => {
 		if (startingRef.current) return;
@@ -456,6 +463,7 @@ export function useLiveVoice({
 			return;
 		}
 
+		const gen = generationRef.current;
 		const pc = pcRef.current;
 		const canResumeLive = Boolean(activeId && pc && pc.connectionState !== "failed" && pc.connectionState !== "closed");
 		if (canResumeLive && activeId) {
@@ -465,6 +473,7 @@ export function useLiveVoice({
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({ liveId: activeId, paused: false }),
 				});
+				if (generationRef.current !== gen) return;
 				if (res.ok) {
 					pausedRef.current = false;
 					setPaused(false);
@@ -481,9 +490,8 @@ export function useLiveVoice({
 			} catch { /* fall through to reconnect */ }
 		}
 
-		await stop();
-		await start();
-	}, [chatId, start, stop]);
+		if (generationRef.current === gen) await disconnect(connect);
+	}, [chatId, connect, disconnect]);
 
 	const toggleMute = useCallback(() => {
 		const stream = streamRef.current;

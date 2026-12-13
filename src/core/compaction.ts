@@ -16,7 +16,7 @@
  * turn start awaits the gate. No mid-run surgery exists.
  *
  * Trigger threshold (owner ruling): effective = min(settings threshold,
- * model contextWindow − 16k reserve). Defaults: threshold 150k, kept
+ * model contextWindow − reserve: 16k normally, full output on extended Codex). Defaults: threshold 150k, kept
  * tail ~20k recent tokens (pi's defaults, owner-approved). Token
  * estimation follows pi's law (2026-10-05 incident fix): anchor on the
  * provider-reported usage of the last assistant message, chars/4 only
@@ -53,6 +53,20 @@ export const KEEP_RECENT_TOKENS = 20_000;
 /** The reserve subtracted from the model's contextWindow when the window
  * (not the user's threshold) is the binding constraint (pi's default). */
 export const COMPACTION_RESERVE_TOKENS = 16_384;
+
+// Codex's catalog (codex debug models, 2026-12-13) gives a 872k maximum
+// prompt, not a 1M prompt. The bundled 272k/500k values are defaults.
+// Never widen a similarly named API-key, ChatGPT or future model.
+export const CODEX_PROMPT_LIMIT = 872_000;
+export function extendedCodex(model: { provider: string; id: string }): boolean {
+	return model.provider === "openai-codex-subscription" &&
+		/^gpt-(?:5\.6-(?:luna|sol|terra)|6-(?:astra|sol|luna)|6\.1-(?:terra|sol)|6\.2-(?:astra|sol)|6\.3-astra)$/.test(model.id);
+}
+
+export function promptBudget(window: number, model?: { provider: string; id: string; maxTokens: number }): number {
+	const reserve = model && extendedCodex(model) ? model.maxTokens : Math.min(COMPACTION_RESERVE_TOKENS, model?.maxTokens ?? COMPACTION_RESERVE_TOKENS);
+	return Math.max(1, window - reserve);
+}
 
 /** Factory default for the settings threshold (owner ruling: 150k). */
 export const DEFAULT_COMPACTION_THRESHOLD_TOKENS = 150_000;

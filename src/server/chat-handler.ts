@@ -54,7 +54,7 @@ import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts"
 import { applyParkedDismissal } from "./dismissal-park.ts";
 import { sideConversationEntries } from "../core/side-chat.ts";
 import { sideChats, type SideChatService } from "./side-chat.ts";
-import { SIDE_CONTEXT_BUDGET_ERROR, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
+import { CODEX_CONTEXT_BUDGET_ERROR, SIDE_CONTEXT_BUDGET_ERROR, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
 import { registerTurn, rememberTurnFailure, unregisterTurn } from "./turn-runs.ts";
 import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-service.ts";
 import { hasProbeDone, hasUnresolvedQuestion, pendingPluginQuestionOf, pluginQuestionCallsOf, questionCallsOf, withAnswerContext, withTurnContext } from "../core/native-messages.ts";
@@ -63,7 +63,7 @@ import { composeInstructions } from "../agent/teacher-agent.ts";
 import { ensureCompacted, kickCompaction, effectiveThresholdTokens, estimateDensity, projectedContextTokens, compactionInFlight, readsImages } from "./compaction.ts";
 import { snapcompactFromEnv, withArchivePages } from "./snapcompact.ts";
 import { archiveBudgetTokens } from "../core/archive.ts";
-import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
+import { extendedCodex, promptBudget } from "../core/compaction.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
@@ -391,11 +391,12 @@ export async function handleChatInput(
 		throw err;
 	}
 	const modelIdForCompaction = `${conversationEngine.model.provider}:${conversationEngine.model.id}`;
-	const contextWindow = catalogContextLimits().get(modelIdForCompaction);
-	const thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow);
+	const enforceCodexLimit = extendedCodex(conversationEngine.model);
+	const contextWindow = enforceCodexLimit ? conversationEngine.model.contextWindow : catalogContextLimits().get(modelIdForCompaction);
+	const thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow, conversationEngine.model);
 	const systemPromptTokens = Math.ceil(composeInstructions(record.kind === "practice" ? "practice" : "teacher").length / 4);
 	const estimateModel = effective.compaction.includeReasoning ? conversationEngine.model : undefined;
-	const fitsSideContext = (messages: readonly LhMessage[]) => {
+	const fitsContext = (messages: readonly LhMessage[]) => {
 		const live = messages.filter((message) => (message as { role: string }).role !== "system");
 		// Hard admission is not the compaction trigger. CLI capacity comes from
 		// this request's latest matching session report, never catalog placeholders.
@@ -407,10 +408,10 @@ export async function handleChatInput(
 		const savedIds = new Set(saved.map((message) => message.id));
 		const reportHistory = saved.length ? [...saved, ...live.filter((message) => !savedIds.has(message.id))] : live;
 		const window = sideContextWindow(reportHistory, conversationEngine.model, contextWindow, input.type === "retry");
-		const budget = window === undefined ? thresholdTokens : Math.max(1, window - Math.min(COMPACTION_RESERVE_TOKENS, conversationEngine.model.maxTokens));
+		const budget = window === undefined ? thresholdTokens : promptBudget(window, conversationEngine.model);
 		return projectedContextTokens(live, systemPromptTokens, estimateModel, estimateDensity(conversationEngine.model), readsImages(conversationEngine.model)) <= budget;
 	};
-	const sideBudgetError = () => new Error(SIDE_CONTEXT_BUDGET_ERROR);
+	const budgetError = (hasSide: boolean) => new Error(hasSide ? SIDE_CONTEXT_BUDGET_ERROR : CODEX_CONTEXT_BUDGET_ERROR);
 	const beforeCompaction = record.messages;
 	await ensureCompacted(
 		{
@@ -445,8 +446,8 @@ export async function handleChatInput(
 					const after = [...current.messages, ...next];
 					if (hasUnresolvedQuestion(after)) return current.messages;
 					const updates = sideConversationEntries({ messages: current.messages, sideChats: sideContext.snapshot(chatId) }, after);
-					if (!updates.length) return current.messages;
-					const projected = [...current.messages, ...(input.type === "answer" || input.type === "retry-question" ? [...next, ...updates] : [...updates, ...next])];
+					if (!updates.length && !enforceCodexLimit) return current.messages;
+					const projected = !updates.length ? after : [...current.messages, ...(input.type === "answer" || input.type === "retry-question" ? [...next, ...updates] : [...updates, ...next])];
 					const omitted = input.type === "retry" ? retryDrops(current.messages) : new Set<string>();
 					return projected.filter((message) => !omitted.has(message.id));
 				} catch (error) {
@@ -633,12 +634,17 @@ export async function handleChatInput(
 	}, afterInput);
 	const withSideQuestions = input.type === "answer" || input.type === "retry-question" || input.type === "plugin-question-answer" ? [...appends, ...sideQuestions] : [...sideQuestions, ...appends];
 	const prospective = [...record.messages, ...withSideQuestions].filter((message) => !retryOmissions.has(message.id));
-	const sideContextBlocked = sideQuestions.length > 0 && !fitsSideContext(prospective);
+	const contextBlocked = (enforceCodexLimit || sideQuestions.length > 0) && !fitsContext(prospective);
 	// An automatic batch has not been admitted; refuse it without persisting
 	// its markers. Its existing caller retains/restores the queued work.
-	if (sideContextBlocked && isSubscriptionProvider(conversation.provider) && input.type === "steers") {
-		endTurn(chatId);
-		return new Response(sideBudgetError().message, { status: 400 });
+	if (contextBlocked && isSubscriptionProvider(conversation.provider) && input.type === "steers") {
+		return new Response(budgetError(sideQuestions.length > 0).message, { status: 400 });
+	}
+	// A paste too large even after compaction can still be shortened here.
+	// Do not strand it in the saved prefix. Already graded answers, on the
+	// other hand, must remain durable and use the final request gate below.
+	if (contextBlocked && enforceCodexLimit && input.type === "text" && !sideQuestions.length) {
+		return Response.json({ error: "This message would exceed the Codex input limit. Shorten the message or compact the lesson first." }, { status: 400 });
 	}
 	// Only the learner/automatic input is write-ahead. Raw exchanges are
 	// already durable in sideChats; their delivery entries join the SDK
@@ -740,8 +746,8 @@ export async function handleChatInput(
 			// and already-drained steering have joined it. A pre-queue estimate
 			// cannot authorize this combined payload.
 			preparedSideIds = new Set(messages.map((message) => (message as LhMessage).id).filter((id) => tentativeSideIds.has(id)));
-			if (pendingSideBudgetError || (preparedSideIds.size > 0 && !fitsSideContext(messages as readonly LhMessage[]))) {
-				pendingSideBudgetError = sideBudgetError();
+			if (pendingSideBudgetError || ((enforceCodexLimit || preparedSideIds.size > 0) && !fitsContext(messages as readonly LhMessage[]))) {
+				pendingSideBudgetError ??= budgetError(preparedSideIds.size > 0);
 				const rejected = new Set([...tentativeSideIds].filter((id) => !admittedSideIds.has(id)));
 				// Only unadmitted reference entries are withdrawn from transient
 				// loop state. No saved prefix, learner steer or completed tool is removed.
@@ -766,8 +772,8 @@ export async function handleChatInput(
 			const pending = live.filter((message) => message.role === "custom" && message.customType === "side-question" && !saved.has(message.id));
 			const history = [...current.messages, ...pending];
 			const updates = sideConversationEntries({ messages: history, sideChats: sideContext.snapshot(chatId) });
-			if (updates.length && !fitsSideContext([...live, ...updates])) {
-				pendingSideBudgetError = sideBudgetError();
+			if (updates.length && !fitsContext([...live, ...updates])) {
+				pendingSideBudgetError = budgetError(true);
 				return []; // no delivery watermark for exchanges the model cannot receive
 			}
 			for (const update of updates) tentativeSideIds.add(update.id);
@@ -893,6 +899,7 @@ export async function handleChatInput(
 			// route through here: they ride the error-result path and reach the
 			// transcript directly (the retry context the model saw).
 			onError: (error) => {
+				if (pendingSideBudgetError) return pendingSideBudgetError.message;
 				if (conversation.provider === "chatgpt") return chatGPTStreamError(String(error));
 				if (isSubscriptionProvider(conversation.provider)) return nativeSubscriptionError(conversation.provider, String(error));
 				console.error(`[chat ${chatId}] turn error:`, error);
@@ -999,6 +1006,7 @@ export async function handleChatInput(
 							thresholdTokens: effectiveThresholdTokens(
 								fresh.compaction?.thresholdTokens,
 								catalogContextLimits().get(kickModelId),
+								kickEngine.model,
 							),
 							systemPromptTokens: Math.ceil(composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher").length / 4),
 							renderPages: snapcompactFromEnv(),

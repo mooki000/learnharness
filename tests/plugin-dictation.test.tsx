@@ -64,7 +64,7 @@ async function fixture() {
 		fetch: async (url: string) => {
 			if (url === "/api/stt/token") return Response.json({ token: "test-token" });
 			assert.equal(url, "/api/settings");
-			return Response.json({ settings: { version: 1, dictation: { language: "en" } } });
+			return Response.json({ settings: { version: 1, dictation: { language: "en" } }, dictationEngine: "deepgram" });
 		},
 	})) {
 		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -334,22 +334,43 @@ for (const action of ["cancel", "dispose"] as const) {
 			});
 			assert.equal(sent, undefined, "late callback settlement must not revive the canceled sender");
 			assert.equal(isDictationActive(), true, "late settlement must not release a subsequent recording's lock");
+			if (action === "cancel") {
+				assert.equal(f.plugin.error, null);
+				await f.plugin.finish();
+			}
 		});
 	}
 }
 
-test("core cancel before transcript delivery still resolves finish and discards buffered speech", async () => {
+test("canceling inside transcript delivery cannot leave the next recording stuck stopping", async () => {
+	const f = await fixture();
+	f.state.append = async () => { f.plugin.cancel(); };
+	await act(async () => { f.plugin.toggle(); });
+	const socket = Socket.all[0]!;
+	await act(async () => { socket.open(); socket.final("discard me"); });
+	await act(async () => {
+		const finish = assert.rejects(f.plugin.finish(), { name: "AbortError" });
+		socket.end();
+		await finish;
+	});
+	assert.equal(f.plugin.phase, "idle");
+	f.state.append = undefined;
+	await act(async () => { f.plugin.toggle(); });
+	assert.equal(f.state.captures, 2);
+});
+
+test("core cancel discards buffered speech and rejects only the pending finish", async () => {
 	const f = await fixture();
 	await act(async () => { f.core.toggle(); });
 	const socket = Socket.all[0]!;
 	await act(async () => { socket.open(); socket.final("discard me"); });
-	let finished = false;
 	await act(async () => {
-		const finish = f.core.finish().then(() => { finished = true; });
+		const finish = assert.rejects(f.core.finish(), { name: "AbortError" });
 		f.core.cancel();
 		await finish;
 	});
-	assert.equal(finished, true);
+	assert.equal(f.core.error, null);
+	await finishDictation();
 	assert.deepEqual(f.state.core, []);
 	assert.equal(isDictationActive(), false);
 });

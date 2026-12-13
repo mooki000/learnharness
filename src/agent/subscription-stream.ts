@@ -52,7 +52,7 @@ export function nativeSubscriptionStream(provider: Provider, background: () => b
 				if (!nativeModel) throw new Error("Native model unavailable");
 				// Pi's message-thread fingerprint omits the rotating OAuth credential, so Claude keeps full replay (as direct Anthropic keys do in piEngineForSpec).
 				const replay = nativeModel.api === "anthropic-messages" ? { compat: { ...nativeModel.compat, supportsMessageThreads: false } as typeof nativeModel.compat } : {};
-				const transport = { ...nativeModel, ...replay, ...(auth.baseUrl ? { baseUrl: auth.baseUrl } : {}) };
+				const transport = { ...nativeModel, ...replay, contextWindow: logicalModel.contextWindow, ...(auth.baseUrl ? { baseUrl: auth.baseUrl } : {}) };
 				const fetch = options?.fetch ?? globalThis.fetch;
 				const source = provider.streamSimple(transport, subscriptionHistory(normalizeContext(context), logicalModel, nativeId), {
 					...options,
