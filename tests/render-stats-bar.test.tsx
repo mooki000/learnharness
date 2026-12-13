@@ -2,7 +2,7 @@ import { renderWithInteractionLayers as renderToStaticMarkup } from "./interacti
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { StatsBar, formatContextMeasurement } from "../components/stats-bar.tsx";
-import { sessionCost } from "../src/server/pricing.ts";
+import { sessionCost, turnCost } from "../src/server/pricing.ts";
 import { catalogLimits } from "../components/model-picker.tsx";
 import type { ModelCatalogEntry, ModelCatalogResponse } from "../src/core/contracts.ts";
 import { prettyModel } from "../components/usage-format.ts";
@@ -58,9 +58,9 @@ describe("stats bar", () => {
 		// catalog join lands with the UI chunk), so the meter renders
 		// USAGE-ONLY (owner amendment: never a fallback window).
 		assert.match(html, /data-testid="stats-context">11k</);
-		// pi catalog price 0.15/0.5 per 1M (drifted in pi-ai 0.87.1):
-		// each turn 10k×0.15 + 1k×0.5 = $0.002 → two = $0.0040
-		assert.match(html, /data-testid="stats-cost">\$0\.0040</);
+		const oneTurn = turnCost(turn());
+		assert.ok(oneTurn !== null && oneTurn > 0);
+		assert.ok(html.includes(`data-testid="stats-cost">$${(2 * oneTurn).toFixed(4)}<`));
 		// model button label: SSR (record fetch not run yet) reads "—" —
 		// the strong slot arrives client-side via GET /api/settings; the
 		// turn log below still folds the ACTUAL models billed

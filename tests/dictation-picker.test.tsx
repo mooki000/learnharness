@@ -294,6 +294,49 @@ test("the shared model menu preserves ranking, provider identity, keyboard clamp
 	assert.match(document.body.textContent!, /No models match/);
 });
 
+test("the shortlist picks one subscription per model; alternate billing routes stay explicit", async () => {
+	const f = await fixture();
+	const model = (provider: string, id: string): ModelCatalogEntry => ({
+		provider, id, name: id, input: ["text", "image"], reasoning: true, supportedLevels: ["high"],
+		cost: null, contextWindow: 272000, maxTokens: 128000,
+	});
+	const api = model("openai", "gpt-6.3-astra");
+	const codex = model("openai-codex-subscription", api.id);
+	const models = [
+		api, model("chatgpt", api.id), model("openai-codex-subscription", "gpt-6.2-astra"),
+		model("anthropic-subscription", "claude-haiku-5-5"), codex,
+		model("openai-codex-subscription", "gpt-6.2-sol"), model("openai-codex-subscription", "gpt-6.1-terra"),
+		model("anthropic-subscription", "claude-opus-5-5"), model("anthropic-subscription", "claude-sonnet-5-5"),
+		model("anthropic-subscription", "claude-fable-5-2"),
+	];
+	const picked: ModelCatalogEntry[] = [];
+	await f.render(<ModelMenuList models={models} effectiveId={api.id} effectiveProvider={api.provider} onPick={(m) => picked.push(m)} />);
+	const rows = () => [...byTest("model-list").querySelectorAll("button")];
+	assert.equal(rows().length, 6);
+	for (const expected of models.slice(4)) {
+		assert.ok(rows().some((row) => row.textContent?.includes(expected.id)), expected.id);
+	}
+	assert.match(document.body.textContent!, /Current: openai · gpt-6.3-astra/);
+	assert.ok(!rows().some((row) => row.className.includes("bg-muted/60")));
+	await search("astra", document.querySelector<HTMLInputElement>('[data-testid="model-search"]')!);
+	await key(byTest("model-search"), "Enter");
+	assert.deepEqual(picked, [codex]);
+	await click(byTest("model-list-toggle"));
+	assert.equal(rows().length, models.length);
+	const current = rows().find((row) => row.className.includes("bg-muted/60"))!;
+	assert.match(current.textContent!, /openai · gpt-6.3-astra/);
+	await click(current);
+	assert.deepEqual(picked, [codex, api]);
+	await click(byTest("model-list-toggle"));
+	assert.equal(rows().length, 6);
+
+	const textOnly = { ...codex, input: ["text"] as ModelCatalogEntry["input"] };
+	await f.render(<ModelMenuList vision models={[textOnly, api, models[1]!]} effectiveId={undefined} onPick={(m) => picked.push(m)} />);
+	assert.equal(rows().length, 1);
+	await click(rows()[0]!);
+	assert.equal(picked.at(-1)?.provider, "chatgpt", "never suggest a text-only route for Vision or prefer the paid duplicate");
+});
+
 test("clearing each search restores the complete catalog order with Multilingual first", async () => {
 	await fixture();
 	await click(trigger());

@@ -31,6 +31,32 @@ function priceLabel(cost: ModelCatalogEntry["cost"]): string {
 	return `${fmt(cost.input)}/${fmt(cost.output)}`;
 }
 
+// One explicit connection per model on the shortlist. This only changes
+// the menu, never a saved pin, the catalog used for validation, or billing.
+const CLAUDE_ROUTES = ["anthropic-subscription", "anthropic"];
+const GPT_ROUTES = ["openai-codex-subscription", "chatgpt", "openai"];
+const SHORTLIST: Readonly<Record<string, readonly string[]>> = {
+	"claude-opus-5-5": CLAUDE_ROUTES,
+	"claude-sonnet-5-5": CLAUDE_ROUTES,
+	"claude-fable-5-2": CLAUDE_ROUTES,
+	"gpt-6.3-astra": GPT_ROUTES,
+	"gpt-6.2-sol": GPT_ROUTES,
+	"gpt-6.1-terra": GPT_ROUTES,
+};
+
+function shortlist(models: ModelCatalogEntry[]) {
+	const picks = new Map<string, ModelCatalogEntry>();
+	for (const model of models) {
+		if (!Object.hasOwn(SHORTLIST, model.id)) continue;
+		const routes = SHORTLIST[model.id]!;
+		const rank = routes.indexOf(model.provider);
+		if (rank < 0) continue;
+		const current = picks.get(model.id);
+		if (!current || rank < routes.indexOf(current.provider)) picks.set(model.id, model);
+	}
+	return [...picks.values()];
+}
+
 /** The model dropdown body — fuzzy search + ranked list. `models ===
  *  undefined` is the catalog-loading state; an empty result list gets
  *  its own quiet line. */
@@ -60,26 +86,45 @@ export function ModelMenuList({
 	 *  Image-capable ones float to the top. */
 	vision?: boolean;
 }) {
-	// Vision slot: built-ins must report image input; custom-endpoint models
-	// stay selectable (the endpoint may not report a modality). Image-capable
-	// ones float to the top of the list.
-	const visionItems = vision
+	const [showAll, setShowAll] = useState(false);
+	// Apply vision eligibility before choosing a route. Custom endpoints
+	// can accept images without reporting the modality.
+	const available = vision
 		? models?.filter((m) => m.input.includes("image") || m.provider === CUSTOM_PROVIDER.id)
 		: models;
+	const picks = available && shortlist(available);
+	const canSwitch = available && picks && picks.length > 0 && picks.length < available.length;
+	const limited = canSwitch && !showAll;
+	const selected = (m: ModelCatalogEntry) => m.id === effectiveId && m.provider === (effectiveProvider ?? m.provider);
 	return (
 		<>
+			{canSwitch && (
+				<div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-muted-foreground">
+					<span className="truncate">
+						{limited && effectiveId && effectiveProvider && !picks.some(selected)
+							? `Current: ${subscriptionLabel(`${effectiveProvider}:${effectiveId}`) ?? effectiveProvider} · ${effectiveId}`
+							: limited ? "Shortlist" : "All models"}
+					</span>
+					<button type="button" data-testid="model-list-toggle"
+						className="shrink-0 rounded px-1.5 py-1 text-card-foreground hover:bg-muted"
+						onClick={() => setShowAll(!showAll)}>
+						{limited ? `All models (${available.length})` : "Back to shortlist"}
+					</button>
+				</div>
+			)}
 			<SearchMenuList
-				items={visionItems}
+				key={limited ? "shortlist" : "all"}
+				items={limited ? picks : available}
 				itemKey={(m) => `${m.provider}/${m.id}`}
 				searchTerms={(m) => [m.provider, m.id, m.name]}
 				compare={(a, b) => a.id.localeCompare(b.id)}
 				prioritize={vision ? (m) => m.input.includes("image") : undefined}
-				isSelected={(m) => m.id === effectiveId && m.provider === (effectiveProvider ?? m.provider)}
+				isSelected={selected}
 				onPick={onPick}
 				searchTestid="model-search"
 				listTestid="model-list"
 				optionTestid={(m) => `model-option-${m.id.replace(/[^a-z0-9-]/gi, "_")}`}
-				placeholder="Search models…"
+				placeholder={limited ? "Search shortlist…" : "Search models…"}
 				loading="Loading models…"
 				empty="No models match."
 				renderItem={(m) => <>

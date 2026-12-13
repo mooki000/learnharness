@@ -46,6 +46,23 @@ test("logical subscription routes are separate catalog entries without rewriting
 		assert(piModels().getModels(p.providerId).every((m) => m.provider === p.providerId));
 	}
 });
+test("GPT-6.3 Astra uses Codex at max effort even when the OpenAI API model has the same id", async () => {
+	const id = "gpt-6.3-astra";
+	assert.equal(piModels().getModel("openai", id)?.api, "openai-responses");
+	const engine = piEngineForSpec({ provider: "openai-codex-subscription", id, thinkingLevel: "max" }, false);
+	const requests: { origin: string; account: string | null; model: string; effort: string }[] = [];
+	await engine.streamFn(engine.model, context, {
+		fetch: async (input, init) => {
+			const request = new Request(input, init);
+			const bytes = Buffer.from(await request.arrayBuffer());
+			const body = JSON.parse((request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes).toString());
+			requests.push({ origin: new URL(request.url).origin, account: request.headers.get("chatgpt-account-id"), model: body.model, effort: body.reasoning.effort });
+			return new Response(null, { status: 403 });
+		},
+	}).result();
+	assert.deepEqual(requests, [{ origin: "https://chatgpt.com", account: "acct_fixture", model: id, effort: "max" }]);
+});
+
 for (const p of NATIVE_SUBSCRIPTIONS) test(`${p.providerId}: every SDK transport keeps native identity, account auth and selected model before dispatch`, async (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-subscription-capture-"));
 	const previousDir = backgroundCaptureDir.current, previousFlag = process.env.LH_BACKGROUND_CAPTURE;
@@ -61,6 +78,7 @@ for (const p of NATIVE_SUBSCRIPTIONS) test(`${p.providerId}: every SDK transport
 		const engine = piEngineForSpec({ provider: p.logicalId, id: native.id }, false);
 		let requests = 0, payloadObserved = false;
 		let actualBody: unknown;
+		let betaHeader: string[] = [];
 		const runId = `${p.providerId}-${native.api}`;
 		const capture = createBackgroundCapture({ role: "researcher", runId })!;
 		const result = await backgroundCaptureStream(engine.streamFn, capture)(engine.model, context, {
@@ -71,6 +89,7 @@ for (const p of NATIVE_SUBSCRIPTIONS) test(`${p.providerId}: every SDK transport
 				const rawBytes = new Uint8Array(await request.arrayBuffer());
 				const decoded = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(rawBytes).toString("utf8") : Buffer.from(rawBytes).toString("utf8");
 				const body = JSON.parse(decoded); actualBody = body;
+				betaHeader = request.headers.get("anthropic-beta")?.split(/,\s*/) ?? [];
 				const expectedBearer = p.providerId === "anthropic" ? "sk-ant-oat01-fixture-oauth-only" : p.providerId === "openai-codex" ? CODEX_JWT : "fixture-oauth-only";
 				assert.equal(request.headers.get("authorization"), `Bearer ${expectedBearer}`);
 				assert.equal(body.model, native.id);
@@ -93,8 +112,12 @@ for (const p of NATIVE_SUBSCRIPTIONS) test(`${p.providerId}: every SDK transport
 		assert(!result.errorMessage?.includes("private-fixture-provider-detail")); assert(result.errorMessage?.includes("No API-key fallback"));
 		capture.reply(result); capture.finish();
 		const record = JSON.parse(fs.readFileSync(path.join(dir, `researcher-${runId}.json`), "utf8"));
-		// The Anthropic SDK moves `betas` out of the body into the anthropic-beta header; everything else is sent verbatim.
-		const recorded = p.providerId === "anthropic" ? Object.fromEntries(Object.entries(record.request.payload).filter(([key]) => key !== "betas")) : record.request.payload;
+		// The Anthropic transport moves betas to a header, including on Copilot.
+		const recorded = record.request.payload;
+		if (native.api === "anthropic-messages" && recorded.betas) {
+			for (const beta of recorded.betas) assert.ok(betaHeader.includes(beta), `missing anthropic-beta: ${beta}`);
+			delete recorded.betas;
+		}
 		assert.deepEqual(recorded, actualBody, "Observe after the selected model is enforced, not the caller replacement");
 		assert.equal(record.request.model.provider, p.logicalId);
 		assert(!JSON.stringify(record).includes("fixture-oauth-only"));
