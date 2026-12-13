@@ -76,9 +76,14 @@ export function computeMenuPlacement(
 	contentHeight: number,
 	preferredSide: MenuSide,
 	align: MenuAlign,
+	contentWidth = 0,
 ): MenuPlacement {
-	const availDown = viewport.height - EDGE - (rect.bottom + GAP);
-	const availUp = rect.top - GAP - EDGE;
+	// A shortcut can open a menu while its trigger is below the viewport
+	// in the collapsed stats bar. Measure the room from the visible edge.
+	const top = Math.max(EDGE, rect.bottom + GAP);
+	const bottom = Math.max(EDGE, viewport.height - rect.top + GAP);
+	const availDown = viewport.height - EDGE - top;
+	const availUp = viewport.height - EDGE - bottom;
 	// contentHeight ≤ 0 (nothing measured yet) keeps the preferred side —
 	// the hidden first pass re-measures and decides with real numbers.
 	let side = preferredSide;
@@ -91,11 +96,10 @@ export function computeMenuPlacement(
 	}
 	const avail = side === "down" ? availDown : availUp;
 	const maxHeight = Math.max(MIN_USABLE, Math.min(CAP_VH * viewport.height, avail));
-	const horizontal: Record<string, number> =
-		align === "right" ? { right: viewport.width - rect.right } : { left: rect.left };
-	const vertical: Record<string, number> =
-		side === "down" ? { top: rect.bottom + GAP } : { bottom: viewport.height - rect.top + GAP };
-	return { side, style: { ...horizontal, ...vertical }, maxHeight };
+	const inset = align === "right" ? viewport.width - rect.right : rect.left;
+	const offset = Math.max(EDGE, Math.min(inset, viewport.width - EDGE - contentWidth));
+	const style = { [align]: offset, ...(side === "down" ? { top } : { bottom }) };
+	return { side, style, maxHeight };
 }
 
 type AnchorRect = { top: number; bottom: number; left: number; right: number };
@@ -235,6 +239,7 @@ export function MenuShell({
 				menuRef.current.scrollHeight,
 				preferredSide,
 				align,
+				menuRef.current.offsetWidth,
 			);
 			setPlaced(p);
 		};
@@ -256,13 +261,14 @@ export function MenuShell({
 	// effect can measure the real content height before anything is seen.
 	// The menu is positioned ONCE and then only re-anchored — no flash.
 	if (!portal) return null;
+	const maxWidth = `calc(100vw - ${2 * EDGE}px)`;
 	if (placed === null) {
 		return createPortal(
 			<InteractionLayerOwner.Provider value={layer.id}><div
 				ref={menuRef}
 				data-testid={testid}
 				data-lh-menu=""
-				style={{ position: "fixed", left: 0, top: 0, visibility: "hidden" }}
+				style={{ position: "fixed", left: 0, top: 0, maxWidth, visibility: "hidden" }}
 				className={menuClass}
 			>
 				{children}
@@ -277,7 +283,7 @@ export function MenuShell({
 			data-lh-menu=""
 			tabIndex={-1}
 			onKeyDown={onBodyKeyDown}
-			style={{ position: "fixed", zIndex: INTERACTION_LAYER_Z_BASE + layer.order, ...placed.style, maxHeight: placed.maxHeight, overflowY: "auto" }}
+			style={{ position: "fixed", zIndex: INTERACTION_LAYER_Z_BASE + layer.order, ...placed.style, maxWidth, maxHeight: placed.maxHeight, overflowY: "auto" }}
 			// The body is the arrow machine's focus home (input-less menus
 			// land focus here on open) — the focus STAYS, but the browser's
 			// default blue ring around it must not draw (owner, polish

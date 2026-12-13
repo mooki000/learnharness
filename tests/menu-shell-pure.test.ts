@@ -74,6 +74,20 @@ describe("computeMenuPlacement — cap + position", () => {
 		assert.ok(!("top" in p.style));
 	});
 
+	it("keeps the keyboard picker on screen when the auto-hidden stats row wraps below it", () => {
+		const phone = { width: 360, height: 760 };
+		const p = computeMenuPlacement({ left: 138, right: 332, top: 782, bottom: 807 }, phone, 382, "up", "right", 344);
+		assert.equal(p.side, "up");
+		assert.equal(p.style.bottom, 8);
+		assert.equal(p.style.right, 8);
+	});
+
+	it("moves a left-aligned settings menu inward rather than clipping the right side", () => {
+		const p = computeMenuPlacement(rect(110, 140), { width: 390, height: 844 }, 382, "down", "left", 352);
+		assert.equal(p.style.left, 30);
+		assert.equal(p.style.top, 144);
+	});
+
 	it("left alignment keys off the anchor's left edge", () => {
 		const p = computeMenuPlacement(rect(400, 440), viewport(800), 300, "down", "left");
 		assert.equal(p.style.left, 100);
