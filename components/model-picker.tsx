@@ -293,7 +293,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	};
 
 	return (
-		<div ref={containerRef} className="relative flex flex-wrap items-center gap-1.5" data-testid="model-control">
+		<div ref={containerRef} className="relative flex flex-wrap items-center gap-1" data-testid="model-control">
 			<Hint
 				label={effectiveId ? `${effectiveProvider ? `${effectiveProvider}:` : ""}${effectiveId}` : "Model selector"}
 				action="open-model-picker"
@@ -314,14 +314,13 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 						aria-label="Codex Fast"
 						aria-pressed={speed === "fast"}
 						disabled={savingChat}
-						className="flex items-center gap-1 rounded-full border bg-card/85 px-2 py-1 font-ui text-xs text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground disabled:opacity-60"
+						className="flex size-7 shrink-0 items-center justify-center rounded-full border bg-card/85 text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground disabled:opacity-60"
 						onClick={() => {
 							setOpen(null);
 							pickSpeed(speed === "fast" ? "standard" : "fast");
 						}}
 					>
 						<ZapIcon aria-hidden className="size-3.5" fill={speed === "fast" ? "currentColor" : "none"} />
-						Fast
 					</button>
 				</Hint>
 			)}

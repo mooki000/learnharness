@@ -28,8 +28,10 @@ test("mixed session pricing sums only API dollars and retains all subscription p
 	const turns = [turn("github-copilot-subscription:gpt-5", "copilot"), turn("xai-subscription:grok", "grok"), turn("chatgpt:gpt-5", "chatgpt"), turn("openai:gpt-5", "api")];
 	const pricing = sessionCost({ turns }); assert.equal(pricing.subscription, 3); assert.equal(pricing.unpriced, 0); assert.equal(pricing.cost, callCost(step, "openai:gpt-5"));
 	assert.deepEqual(pricing.subscriptionProviders, ["GitHub Copilot", "Grok", "ChatGPT"]);
-	const html = renderToStaticMarkup(<StatsBar turns={turns} pricing={pricing} />);
-	assert.match(html, /\$[\d.]+ \+ GitHub Copilot \+ Grok \+ ChatGPT/); assert(!html.includes(" API +")); assert(!html.includes("ChatGPT plan"));
+	assert.match(planCostLabel(pricing.cost, pricing.subscriptionProviders), /\$[\d.]+ \+ GitHub Copilot \+ Grok \+ ChatGPT/);
+	const html = renderToStaticMarkup(<StatsBar turns={turns} pricing={pricing} contextTokens={110_900} />);
+	assert.match(html, /data-testid="stats-context">110\.9k</);
+	assert.doesNotMatch(html, /GitHub Copilot|Grok|ChatGPT|stats-cost/);
 });
 test("graph stage/recent aggregates retain distinct subscription providers without inventing dollars", () => {
 	const summary = graphCostSummary({ chats: [{ title: "Fixture", extractions: [{ startedAt: 1, at: "2026-10-24T00:00:00Z", durationMs: 1, stages: { extractor: { model: "github-copilot-subscription:gpt-5", steps: [step] }, auditor: { model: "xai-subscription:grok", steps: [step] } } }] }], sources: [] }, callCost);

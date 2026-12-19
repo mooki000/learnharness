@@ -39,9 +39,21 @@ test("meter keeps its measured numerator across selected-model/catalog changes, 
 		assert.equal(context(), "83k / 200k", "only denominator changes");
 		await act(async () => root.render(<StatsBar chatId="fixture" turns={[turn]} contextTokens={null} pricing={pricing} />));
 		assert.equal(context(), "? / 200k");
-		assert.equal(host.querySelector('[data-testid="stats-cost"]')?.textContent, "$0.0030", "summary spending is still visible");
-		await act(async () => root.render(<StatsBar chatId="fixture" turns={[turn]} contextTokens={72_000} pricing={pricing} />));
+		const summary = host.querySelector<HTMLButtonElement>('[data-testid="stats-summary"]')!;
+		const cost = () => host.querySelector('[data-testid="stats-detail"] [data-testid="stats-cost"]')?.textContent;
+		assert.equal(summary.textContent, "? / 200k");
+		await act(async () => summary.click());
+		assert.equal(cost(), "$0.0030");
+		const cli = { ...turn, model: "claude-code:sonnet", id: "cli" };
+		await act(async () => root.render(<StatsBar chatId="fixture" turns={[turn, cli]} contextTokens={72_000} pricing={{ ...pricing, unpriced: 1 }} />));
+		assert.equal(cost(), "$0.0030 + CLI");
+		const mixed = [turn, cli, { ...turn, model: "chatgpt:fixture", id: "plan" }];
+		await act(async () => root.render(<StatsBar chatId="fixture" turns={mixed} contextTokens={72_000} pricing={{ ...pricing, unpriced: 1, subscription: 1, subscriptionProviders: ["ChatGPT"] }} />));
 		assert.equal(context(), "72k / 200k");
+		assert.equal(cost(), "$0.0030 + ChatGPT + CLI");
+		await act(async () => summary.click());
+		assert.equal(summary.textContent, "72k / 200k");
+		assert.equal(cost(), undefined);
 	} finally {
 		await act(async () => root.unmount()); host.remove(); globalThis.fetch = originalFetch;
 	}

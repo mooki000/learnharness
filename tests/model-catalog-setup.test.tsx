@@ -239,6 +239,8 @@ test("Codex Fast is per chat; thinking keeps it, failed saves preserve it, switc
 	await render(<><Reader /><StatsBar turns={[]} /></>);
 	assert.equal(document.querySelector('[data-testid="codex-fast"]'), null, "no acceleration on the global Strong slot");
 	await render(<><Reader /><StatsBar turns={[]} chatId="lesson" /></>);
+	assert.equal(element("codex-fast").getAttribute("aria-label"), "Codex Fast");
+	assert.equal(element("codex-fast").textContent, "");
 	assert.equal(fast(), "false");
 	await click("codex-fast");
 	assert.deepEqual(settings, { model, thinkingLevel: "high", codexSpeed: "fast" });

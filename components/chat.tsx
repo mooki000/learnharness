@@ -2156,8 +2156,8 @@ export function Chat({
 						) : dictation.active ? (
 							<DictationBar dictation={dictation} disabled={pluginOwnsDock && !pluginMicAvailable} />
 						) : (
-							<div className="flex w-full min-w-0 items-center gap-1.5">
-								<div className="min-w-0 flex-1">
+							<div className="@container/voice flex w-full min-w-0 items-center justify-end gap-1.5">
+								<div className="@container/mic flex min-w-7 max-w-28 flex-1 justify-end">
 									<DictationBar dictation={dictation} disabled={pluginOwnsDock && !pluginMicAvailable} />
 								</div>
 								<LiveVoiceBar live={liveVoice} disabled={otherDictationActive} />

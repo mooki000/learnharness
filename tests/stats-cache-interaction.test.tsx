@@ -35,12 +35,13 @@ test("cache hit rate appears only inside expanded session stats, follows the ses
 	try {
 		await act(async () => render([turn(900)]));
 		const collapsedSummary = summary().textContent;
-		assert.equal(collapsedSummary, "42k·—");
+		assert.equal(collapsedSummary, "42k");
 		assert.equal(cacheRow(), null);
 		assert(!host.textContent?.includes("Cache hit rate"), "no new chip in the collapsed bar");
 
 		await act(async () => summary().click());
 		const detail = host.querySelector('[data-testid="stats-detail"]')!;
+		assert.equal(detail.querySelector('[data-testid="stats-cost"]')?.textContent, "—");
 		assert.equal(cacheRow()?.textContent, "Cache hit rate90.0%");
 		assert(detail.contains(cacheRow()));
 		const labels = [...detail.querySelectorAll(".flex.justify-between > span:first-child")].map((el) => el.textContent);

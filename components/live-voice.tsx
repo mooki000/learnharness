@@ -602,7 +602,7 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 						className="flex h-7 min-w-0 items-center justify-center gap-1.5 rounded-l-md border border-border/50 bg-card/50 px-2.5 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground disabled:opacity-50"
 					>
 						<AudioLinesIcon className="size-3.5 shrink-0" />
-						<span className="max-w-[9rem] truncate whitespace-nowrap">{error ?? (hasHistory ? "Resume" : "Live")}</span>
+						<span className="max-w-[9rem] truncate whitespace-nowrap @max-[9rem]/voice:hidden">{error ?? (hasHistory ? "Resume" : "Live")}</span>
 					</button>
 				</Hint>
 				<Hint label={`Voice: ${voiceLabel}`} side="top">

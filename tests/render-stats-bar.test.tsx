@@ -2,7 +2,7 @@ import { renderWithInteractionLayers as renderToStaticMarkup } from "./interacti
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { StatsBar, formatContextMeasurement } from "../components/stats-bar.tsx";
-import { sessionCost, turnCost } from "../src/server/pricing.ts";
+import { sessionCost } from "../src/server/pricing.ts";
 import { catalogLimits } from "../components/model-picker.tsx";
 import type { ModelCatalogEntry, ModelCatalogResponse } from "../src/core/contracts.ts";
 import { prettyModel } from "../components/usage-format.ts";
@@ -49,7 +49,7 @@ describe("stats bar", () => {
 		assert.match(html, /▾/);
 	});
 
-	it("folds context + cost from the turns log (core/prices, no local math)", () => {
+	it("shows context alone even when session pricing is available", () => {
 		const html = renderToStaticMarkup(
 			<StatsBar turns={[turn(), turn()]} contextTokens={11_000} pricing={sessionCost({ turns: [turn(), turn()] })} />,
 		);
@@ -58,20 +58,17 @@ describe("stats bar", () => {
 		// catalog join lands with the UI chunk), so the meter renders
 		// USAGE-ONLY (owner amendment: never a fallback window).
 		assert.match(html, /data-testid="stats-context">11k</);
-		const oneTurn = turnCost(turn());
-		assert.ok(oneTurn !== null && oneTurn > 0);
-		assert.ok(html.includes(`data-testid="stats-cost">$${(2 * oneTurn).toFixed(4)}<`));
+		assert.doesNotMatch(html, /stats-cost|\$/);
 		// model button label: SSR (record fetch not run yet) reads "—" —
 		// the strong slot arrives client-side via GET /api/settings; the
 		// turn log below still folds the ACTUAL models billed
 		assert.match(html, /data-testid="stats-model"[^>]*>\s*<span[^>]*>—<\/span>/);
 	});
 
-	it("shows — for cost when every turn is unpriceable, never a fake $0", () => {
+	it("an unpriced turn still has a context reading", () => {
 		const html = renderToStaticMarkup(
 			<StatsBar turns={[turn({ model: "nope/unknown" })]} contextTokens={11_000} pricing={sessionCost({ turns: [turn({ model: "nope/unknown" })] })} />,
 		);
-		assert.match(html, /data-testid="stats-cost">—</);
 		// unknown model: no catalog limit exists, but the footprint is
 		// still an honest reading — usage-only (never "—" theater over
 		// real data, never a fake window)
