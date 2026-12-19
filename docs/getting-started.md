@@ -17,7 +17,11 @@ Choose **Strong**, **Cheap**, and **Vision** models in Settings. There are no fa
 
 **Model shortlist:** the picker opens with Claude Opus 5.5, Sonnet 5.5, Fable 5.2, GPT-6.3 Astra, GPT-6.2 Sol and GPT-6.1 Terra where available. It shows one connection per model, preferring Claude or OpenAI Codex subscriptions, then ChatGPT where offered, then API keys. Check the connection on the row before selecting. **All models** shows other connections and older models. If none of the six are available, the full list opens directly. Existing sessions and defaults keep their exact model and connection.
 
-**ChatGPT speed:** on supported ChatGPT models, an existing lesson's model controls show **Standard**, **Fast**, and, where supported by the model, **Ultrafast**. The selection is per session, clears on model change, and applies to foreground lesson requests only. Fast and Ultrafast use more allowance or credits; [account and workspace restrictions](https://learn.chatgpt.com/docs/agent-configuration/speed) apply. A refused request does not retry at another speed or fall back to API billing.
+**OpenAI Codex:** in an existing session, select a supported Codex subscription model and click **Fast** beside the model name. A filled lightning bolt means Fast is on. Click again for Standard. This does not change the thinking level.
+
+**ChatGPT:** the separate ChatGPT connection has a speed menu with **Standard**, **Fast**, and, on some models, **Ultrafast**.
+
+Speed is saved for this session, clears on a model or connection change, and applies to foreground replies only. Fast and Ultrafast can use more allowance or credits; [account and workspace restrictions](https://learn.chatgpt.com/docs/agent-configuration/speed) apply. A refused request does not retry at another speed or fall back to API billing.
 
 Optional web search supports Tavily, Brave, Exa, Firecrawl, and hosted Ollama search; configure a key for the engine you want to use. Research can still fetch known URLs without a search key. Dictation has its own engine selection below.
 

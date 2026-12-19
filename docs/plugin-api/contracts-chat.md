@@ -362,7 +362,7 @@ thinkingLevel?: ThinkingLevel;
 
 ### ChatSettings codexSpeed
 
-Accelerated ChatGPT speed for foreground lesson turns; omitted is Standard.
+Accelerated Codex or ChatGPT speed for foreground lesson turns; omitted is Standard.
 
 ```ts
 codexSpeed?: CodexSpeed;

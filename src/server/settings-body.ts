@@ -71,7 +71,7 @@ export function parseSettingsBody(body: unknown): SettingsBodyResult<ChatSetting
 	}
 	if (raw.codexSpeed !== undefined) {
 		if (!isCodexSpeed(raw.codexSpeed) || !codexSpeedsFor(settings.model).includes(raw.codexSpeed)) {
-			return { ok: false, error: "codexSpeed requires a supported ChatGPT model and speed" };
+			return { ok: false, error: "codexSpeed requires a supported Codex or ChatGPT model and speed" };
 		}
 		settings.codexSpeed = raw.codexSpeed;
 	}

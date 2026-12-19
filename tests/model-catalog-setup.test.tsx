@@ -217,6 +217,51 @@ test("saved completeness follows ordinary repairs and survives temporary connect
 	assert.equal(state!.configured, true); assert.equal(state!.zeroKeys, true, "saved is not connected");
 });
 
+test("Codex Fast is per chat; thinking keeps it, failed saves preserve it, switching models clears it", async () => {
+	installFetch();
+	const model = { provider: "openai-codex-subscription", id: "gpt-6.3-astra" };
+	const body = catalog();
+	body.models = [{ ...a, ...model, name: "GPT-6.3 Astra" }, { ...b, provider: "anthropic-subscription" }];
+	const original = globalThis.fetch;
+	let settings = { model, thinkingLevel: "high" };
+	let reject = false;
+	globalThis.fetch = async (input, init) => {
+		if (input === "/api/settings") return Response.json({ settings: { models: { strong: { model } } } });
+		if (input === "/api/chats/lesson") return Response.json({ settings });
+		if (input !== "/api/chats/lesson/settings") return original(input, init);
+		assert.equal(init?.method, "PUT");
+		if (reject) return Response.json({ error: "Model unavailable" }, { status: 400 });
+		settings = JSON.parse(String(init.body));
+		return Response.json({ settings });
+	};
+	await warm(body);
+	const fast = () => element("codex-fast").getAttribute("aria-pressed");
+	await render(<><Reader /><StatsBar turns={[]} /></>);
+	assert.equal(document.querySelector('[data-testid="codex-fast"]'), null, "no acceleration on the global Strong slot");
+	await render(<><Reader /><StatsBar turns={[]} chatId="lesson" /></>);
+	assert.equal(fast(), "false");
+	await click("codex-fast");
+	assert.deepEqual(settings, { model, thinkingLevel: "high", codexSpeed: "fast" });
+	assert.equal(fast(), "true");
+	await click("stats-thinking");
+	await click("thinking-option-low");
+	assert.deepEqual(settings, { model, thinkingLevel: "low", codexSpeed: "fast" });
+	reject = true;
+	await click("codex-fast");
+	assert.equal(fast(), "true");
+	assert.equal(document.querySelector('[role="alert"]')?.textContent, "Model unavailable");
+	reject = false;
+	await click("codex-fast");
+	assert.equal(fast(), "false");
+	assert.deepEqual(settings, { model, thinkingLevel: "low" });
+	await click("codex-fast");
+	await click("stats-model");
+	await click("model-option-claude-opus-5-5");
+	assert.equal(document.querySelector('[data-testid="codex-fast"]'), null);
+	assert.equal("codexSpeed" in settings, false);
+	assert.deepEqual(writes, []);
+});
+
 test("blocked session recovery opens its ordinary picker, never changes Strong or substitutes a model", async () => {
 	installFetch(); const available = { ...b, provider: "other" }; const body = catalog();
 	body.models = [available]; body.providers = [{ id: "other", envVar: "OTHER_KEY", keyPresent: true }];

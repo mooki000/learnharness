@@ -1,6 +1,7 @@
 import { normalizeContext, type Api, type AssistantMessage, type Model, type Provider, type SimpleStreamOptions, type StreamFunction, type TranscriptContext } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { transformMessages } from "@earendil-works/pi-ai/api/transform-messages";
+import { codexSpeedsFor, type CodexSpeed } from "../core/codex-speed.ts";
 import { NATIVE_SUBSCRIPTIONS, type NativeSubscriptionScope } from "../core/contracts/subscriptions.ts";
 import { nativeSubscriptionId, nativeSubscriptionBackgroundAllowed, subscriptionScope, subscriptionScopeCurrent, subscriptionAdmissionScope, subscriptionLease, subscriptionAbortController, subscriptionDenial } from "./subscription-bridge.ts";
 import { markUnadmittedUsage, type SubscriptionDispatchLifecycle } from "./subscription-request-cycle.ts";
@@ -9,6 +10,7 @@ import { capturePreparedBackgroundPayload } from "./background-capture.ts";
 export function nativeSubscriptionError(provider: string, message: string): string {
 	const label = NATIVE_SUBSCRIPTIONS.find((p) => p.logicalId === provider)?.label ?? "Subscription";
 	const suffix = " No API-key fallback was used.";
+	if (provider === "openai-codex-subscription" && /service[_ ]tier|priority tier|fast mode/i.test(message)) return `${label} refused Fast mode for this account or model. Turn off Fast and try again.${suffix}`;
 	if (/background/i.test(message)) return `${label} background use is off in this app. Enable it in Providers to run this work.${suffix}`;
 	if (/quota|429|limit/i.test(message)) return `${label} usage limit reached. Check your provider account and try again later.${suffix}`;
 	if (/expired|invalid_grant|401|refresh/i.test(message)) return `${label} authorization could not be refreshed. Retry or reconnect in Providers.${suffix}`;
@@ -24,7 +26,7 @@ function empty(model: Model<Api>): AssistantMessage {
 	return { role: "assistant", api: model.api, provider: model.provider, model: model.id, content: [], stopReason: "error", timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
 }
 /** Direct native provider dispatch bypasses Models' ambient credential resolution entirely. */
-export function nativeSubscriptionStream(provider: Provider, background: () => boolean, lifecycle?: SubscriptionDispatchLifecycle): StreamFunction<Api, SimpleStreamOptions> {
+export function nativeSubscriptionStream(provider: Provider, background: () => boolean, lifecycle?: SubscriptionDispatchLifecycle, speed?: CodexSpeed): StreamFunction<Api, SimpleStreamOptions> {
 	return (logicalModel, context, options) => {
 		const output = new AssistantMessageEventStream();
 		const nativeId = nativeSubscriptionId(logicalModel.provider);
@@ -43,6 +45,8 @@ export function nativeSubscriptionStream(provider: Provider, background: () => b
 				if (purpose && !nativeSubscriptionBackgroundAllowed(nativeId)) throw new Error("background use disabled");
 			};
 			try {
+				const foregroundSpeed = purpose ? undefined : speed;
+				if (foregroundSpeed && !codexSpeedsFor(logicalModel).includes(foregroundSpeed)) throw new Error("Unsupported service_tier");
 				if (Object.keys(options?.headers ?? {}).some((key) => ["authorization", "x-api-key", "api-key", "host"].includes(key.toLowerCase()))) throw new Error("Authorization override forbidden");
 				scope = subscriptionScope(nativeId, logicalModel.id); lifecycle?.captured(subscriptionAdmissionScope(scope));
 				const auth = await subscriptionLease(scope, purpose); check();
@@ -64,12 +68,16 @@ export function nativeSubscriptionStream(provider: Provider, background: () => b
 					},
 					onPayload: async (raw, model) => {
 						const replacement = await options?.onPayload?.(raw, model); check();
-						if (replacement === undefined) {
-							capturePreparedBackgroundPayload(raw, logicalModel);
-							return raw;
+						if (replacement !== undefined && (!replacement || typeof replacement !== "object" || Array.isArray(replacement))) throw new Error("Invalid model payload override");
+						// The SDK constructs this request object before calling our hook.
+						const original = raw as Record<string, unknown>;
+						const payload: Record<string, unknown> = replacement === undefined ? original : { ...replacement, model: original.model };
+						// Pi's simple stream drops serviceTier. Enforce the session
+						// choice after caller overrides, including background handoffs.
+						if (nativeId === "openai-codex") {
+							if (foregroundSpeed === "fast") payload.service_tier = "priority";
+							else delete payload.service_tier;
 						}
-						if (!replacement || typeof replacement !== "object" || Array.isArray(replacement)) throw new Error("Invalid model payload override");
-						const payload = { ...replacement, model: (raw as { model: string }).model };
 						capturePreparedBackgroundPayload(payload, logicalModel);
 						return payload;
 					},

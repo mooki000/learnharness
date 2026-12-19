@@ -303,7 +303,7 @@ export function StatsBar({
 			{/* The model + thinking control — one controller for the conversation
 			    agents (prober/teacher); the record's `turns` above still folds
 			    the ACTUAL models billed, regardless of what the picker says. */}
-			<div className="ml-auto shrink-0">
+			<div className="ml-auto max-w-full">
 				<ModelControl chatId={chatId} onModelChange={modelChanged} />
 			</div>
 		</div>

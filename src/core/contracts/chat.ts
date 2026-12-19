@@ -71,7 +71,7 @@ export interface ChatSettings {
 	/** pi thinking level — must be in the chosen model's supported list
 	 *  (getSupportedThinkingLevels; enforced by the settings route). */
 	thinkingLevel?: ThinkingLevel;
-	/** Accelerated ChatGPT speed for foreground lesson turns; omitted is Standard. */
+	/** Accelerated Codex or ChatGPT speed for foreground lesson turns; omitted is Standard. */
 	codexSpeed?: CodexSpeed;
 }
 

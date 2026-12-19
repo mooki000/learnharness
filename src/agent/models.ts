@@ -272,7 +272,9 @@ export function piEngineForSpec(spec: ResolvedModelSpec, background: boolean | (
 				);
 			}
 			const purpose = typeof background === "function" ? background : () => background;
-			const stream = spec.provider === "chatgpt" ? chatGPTStream(purpose, lifecycle, spec.codexSpeed) : nativeId ? nativeSubscriptionStream(models.getProvider(nativeId)!, purpose, lifecycle) : models.streamSimple.bind(models);
+			const stream = spec.provider === "chatgpt" ? chatGPTStream(purpose, lifecycle, spec.codexSpeed)
+				: nativeId ? nativeSubscriptionStream(models.getProvider(nativeId)!, purpose, lifecycle, spec.codexSpeed)
+				: models.streamSimple.bind(models);
 			// Direct Anthropic auth is resolved per request. Keep full replay: Pi's
 			// message-thread fingerprint does not include that rotating credential.
 			const wireModel = requestModel.provider === "anthropic" && requestModel.api === "anthropic-messages"

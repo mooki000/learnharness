@@ -5,6 +5,8 @@ import { piModels, piEngineForSpec } from "../src/agent/models.ts";
 import { NATIVE_SUBSCRIPTIONS, type NativeSubscriptionSnapshot } from "../src/core/contracts/subscriptions.ts";
 import { refreshSubscriptionModels, nativeSubscriptionModels, subscriptionAbortController, subscriptionRequest } from "../src/agent/subscription-bridge.ts";
 import { subscriptionHistory } from "../src/agent/subscription-stream.ts";
+import { parseSettingsBody } from "../src/server/settings-body.ts";
+import { resolveConversationSpec } from "../src/core/settings-resolution.ts";
 import { catalogContextLimits, modelCatalog } from "../src/server/model-catalog.ts";
 import { effectiveThresholdTokens } from "../src/server/compaction.ts";
 import { runSubagent } from "../src/agent/subagents/pi-run.ts";
@@ -81,6 +83,43 @@ test("GPT-6.3 Astra uses Codex at max effort even when the OpenAI API model has 
 		},
 	}).result();
 	assert.deepEqual(requests, [{ origin: "https://chatgpt.com", account: "acct_fixture", model: id, effort: "max" }]);
+});
+
+test("only foreground Codex Fast sends priority, including after a payload override", async () => {
+	const model = { provider: "openai-codex-subscription", id: "gpt-6.3-astra" };
+	for (const id of ["gpt-6.2-sol", "gpt-6.1-terra"]) {
+		assert.equal(parseSettingsBody({ model: { ...model, id }, codexSpeed: "fast" }).ok, true);
+	}
+	for (const other of [{ ...model, provider: "openai" }, { ...model, provider: "anthropic-subscription" }, { ...model, id: "unknown" }]) {
+		assert.equal(parseSettingsBody({ model: other, codexSpeed: "fast" }).ok, false);
+	}
+	assert.equal(parseSettingsBody({ model, codexSpeed: "ultrafast" }).ok, false);
+	let background = false;
+	const requests: { model: string; service_tier?: string }[] = [];
+	const build = (fast: boolean) => {
+		const parsed = parseSettingsBody({ model, ...(fast ? { codexSpeed: "fast" } : {}) });
+		assert(parsed.ok);
+		const engine = piEngineForSpec(resolveConversationSpec(parsed.settings, null)!, () => background);
+		return () => engine.streamFn(engine.model, context, {
+			onPayload: raw => ({ ...raw as object, service_tier: "scale" }),
+			fetch: async (input, init) => {
+				const request = new Request(input, init);
+				const raw = Buffer.from(await request.arrayBuffer());
+				const payload = JSON.parse((request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(raw) : raw).toString());
+				requests.push({ model: payload.model, service_tier: payload.service_tier });
+				return Response.json({ error: { message: "unsupported service_tier" } }, { status: 400 });
+			},
+		}).result();
+	};
+	const accelerated = build(true);
+	const refused = await accelerated();
+	assert.match(refused.errorMessage!, /Turn off Fast/);
+	assert.equal(requests.length, 1, "no retry or fallback billing");
+	background = true;
+	await accelerated();
+	background = false;
+	await build(false)();
+	assert.deepEqual(requests, ["priority", undefined, undefined].map(service_tier => ({ model: model.id, service_tier })));
 });
 
 for (const p of NATIVE_SUBSCRIPTIONS) test(`${p.providerId}: every SDK transport keeps native identity, account auth and selected model before dispatch`, async (t) => {

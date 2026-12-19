@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ZapIcon } from "lucide-react";
 import { codexSpeedsFor, isCodexSpeed, type ChatSettings, type ModelCatalogEntry, type ModelCatalogResponse, type ModelsSettings, type UserSettings } from "@/src/core";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { prettyModel } from "@/components/usage-format";
@@ -48,6 +49,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	// A successful read with no settings is a legacy session; undefined
 	// means no session record is known yet, not permission to inherit Strong.
 	const [session, setSession] = useState<{ settings?: ChatSettings }>();
+	const [savingChat, setSavingChat] = useState(false);
 	const [open, setOpen] = useState<"model" | "thinking" | "speed" | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
@@ -113,6 +115,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	const speeds = chatId ? codexSpeedsFor(entry) : [];
 	const storedSpeed = session?.settings?.codexSpeed;
 	const speed = storedSpeed && speeds.includes(storedSpeed) ? storedSpeed : "standard";
+	const showFast = entry?.provider === "openai-codex-subscription" && speeds.includes("fast");
 	// Legacy display (chunk 2 item 4, owner): a record with a model but no
 	// stored level shows the RESOLVED level — the ordering's first supported
 	// — because that is exactly what the engine build would run. Display-
@@ -184,6 +187,8 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	// one session's record, not the slots — no other surface reads it.
 	const saveChat = useCallback(
 		async (next: ChatSettings) => {
+			if (savingChat) return;
+			setSavingChat(true);
 			setError(null);
 			try {
 				const res = await fetch(`/api/chats/${chatId}/settings`, {
@@ -196,14 +201,16 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 					setError(body.error ?? `settings rejected (${res.status})`);
 					return;
 				}
-				const stored = (await res.json().catch(() => null)) as { settings?: ChatSettings } | null;
-				setSession({ settings: stored?.settings ?? next });
+				const stored = await res.json() as { settings: ChatSettings };
+				setSession({ settings: stored.settings });
 				setOpen(null);
 			} catch {
 				setError("Could not reach the server — try again.");
+			} finally {
+				setSavingChat(false);
 			}
 		},
-		[chatId],
+		[chatId, savingChat],
 	);
 
 	// One apply seam over both write paths: a pick names provider + id +
@@ -267,6 +274,15 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 		apply(m.provider, m.id, nextLevel);
 	};
 
+	const pickSpeed = (choice: keyof typeof SPEED_LABEL) => {
+		if (!entry) return;
+		void saveChat({
+			model: { provider: entry.provider, id: entry.id },
+			thinkingLevel: storedLevel,
+			...(isCodexSpeed(choice) ? { codexSpeed: choice } : {}),
+		});
+	};
+
 	// Stale-while-revalidate on manual open too (⌘K covers the keyboard
 	// path above): the cached list shows instantly, the fresh federation
 	// swaps in when it lands.
@@ -277,7 +293,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	};
 
 	return (
-		<div ref={containerRef} className="relative flex items-center gap-1.5" data-testid="model-control">
+		<div ref={containerRef} className="relative flex flex-wrap items-center gap-1.5" data-testid="model-control">
 			<Hint
 				label={effectiveId ? `${effectiveProvider ? `${effectiveProvider}:` : ""}${effectiveId}` : "Model selector"}
 				action="open-model-picker"
@@ -285,10 +301,33 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 			>
 				<ModelPickerPill
 					data-testid="stats-model"
+					disabled={savingChat}
 					onClick={() => openMenu("model")}
 					aria-expanded={open === "model"}
 				>{effectiveId ? prettyModel(effectiveId) : "—"}</ModelPickerPill>
 			</Hint>
+			{showFast && (
+				<Hint label={`Codex Fast ${speed === "fast" ? "on" : "off"} · This chat only. Can use more plan allowance or credits.`}>
+					<button
+						type="button"
+						data-testid="codex-fast"
+						aria-label="Codex Fast"
+						aria-pressed={speed === "fast"}
+						disabled={savingChat}
+						className="flex items-center gap-1 rounded-full border bg-card/85 px-2 py-1 font-ui text-xs text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground disabled:opacity-60"
+						onClick={() => {
+							setOpen(null);
+							pickSpeed(speed === "fast" ? "standard" : "fast");
+						}}
+					>
+						<ZapIcon aria-hidden className="size-3.5" fill={speed === "fast" ? "currentColor" : "none"} />
+						Fast
+					</button>
+				</Hint>
+			)}
+			{showFast && !open && error && (
+				<div role="alert" className="absolute right-0 bottom-full mb-1 max-w-full rounded-lg border bg-card p-2 text-xs text-destructive shadow-lg">{error}</div>
+			)}
 			<Hint
 				// "Thinking" + its real shortcut via the registry (owner interlude
 				// 2026-09-25): ⇧⇥ cycles the level, so "Thinking (⇧⇥)" —
@@ -299,6 +338,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 			>
 				<ModelPickerPill
 					data-testid="stats-thinking"
+					disabled={savingChat}
 					onClick={() => {
 						if (entry === undefined) return;
 						openMenu("thinking");
@@ -306,7 +346,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 					aria-expanded={open === "thinking"}
 				>{effectiveLevel === undefined ? "—" : (THINKING_LABEL[effectiveLevel] ?? effectiveLevel)}</ModelPickerPill>
 			</Hint>
-			{speeds.length > 0 && (
+			{!showFast && speeds.length > 0 && (
 				<ModelPickerPill data-testid="stats-speed" aria-label={`ChatGPT speed: ${SPEED_LABEL[speed]}`} aria-expanded={open === "speed"} onClick={() => openMenu("speed")}>
 					{SPEED_LABEL[speed]}
 				</ModelPickerPill>
@@ -356,7 +396,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 					{error && <div className="mt-1 text-destructive">{error}</div>}
 				</MenuShell>
 			)}
-			{open === "speed" && entry && speeds.length > 0 && (
+			{open === "speed" && !showFast && speeds.length > 0 && (
 				<MenuShell
 					anchorRef={containerRef}
 					testid="codex-speed-menu" onClose={() => { setOpen(null); return "closed"; }}
@@ -366,11 +406,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 					{(["standard", ...speeds] as const).map((choice) => (
 						<button type="button" key={choice} aria-pressed={choice === speed}
 							className="flex items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-muted"
-							onClick={() => void saveChat({
-								model: { provider: entry.provider, id: entry.id },
-								thinkingLevel: storedLevel,
-								...(isCodexSpeed(choice) ? { codexSpeed: choice } : {}),
-							})}
+							onClick={() => pickSpeed(choice)}
 						>{SPEED_LABEL[choice]}{choice === speed && <span aria-hidden>✓</span>}</button>
 					))}
 					<div className="mt-1 border-t px-2 pt-1.5 text-xs text-muted-foreground">Foreground lessons only. Fast and Ultrafast use more plan allowance or credits; availability depends on your account.</div>
