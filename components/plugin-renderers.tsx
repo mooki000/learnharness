@@ -1,7 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { QUESTION_TOOLS, type ArtifactPartProps, type LhViewPart, type PluginCodeBlockProps, type PluginToolRenderProps } from "@/src/core";
+import { QUESTION_TOOLS, SEND_TO_USER_TOOL, type ArtifactPartProps, type JobRecord, type LhViewPart, type PluginCodeBlockProps, type PluginToolRenderProps } from "@/src/core";
 import { usePlugins } from "@/components/plugins";
 import { type CodeBlockRegistration, type ToolRendererRegistration, type PluginMount } from "@/components/plugin-manager";
 import { artifactRenderers } from "@/components/artifacts";
@@ -63,6 +63,32 @@ export function toolFallbackPart(part: LhViewPart): ArtifactPartProps["part"] {
 	};
 }
 
+/** null = host-owned but no settled card; undefined = extensible fallback. */
+function builtinRenderer(toolName: string) {
+	if (Object.hasOwn(artifactRenderers, toolName)) return artifactRenderers[toolName];
+	return toolName === "plan_init" || (QUESTION_TOOLS as readonly string[]).includes(toolName) ? null : undefined;
+}
+
+function isPluginDispatch(part: LhViewPart, jobs: readonly JobRecord[]): boolean {
+	// Native ACK details identify dispatch even before the jobs feed catches up.
+	// A later synthetic result must not turn back into its original dispatch.
+	const ack = part.result?.details as { jobId?: unknown; dispatched?: unknown } | null | undefined;
+	return !part.background && part.state === "output-available" && !part.result?.isError && (
+		jobs.some(job => job.kind === "plugin" && job.toolCallId === part.toolCallId) ||
+		(ack !== null && typeof ack === "object" && typeof ack.jobId === "string" && ack.dispatched === true)
+	);
+}
+
+/** Only the generic trace belongs in activity. A registered renderer stays
+ * inline even if mounting it fails: its alert and fallback are visible UI. */
+export function isToolTrace(part: LhViewPart, renderers: readonly ToolRendererRegistration[], jobs: readonly JobRecord[]): boolean {
+	if (!part.type.startsWith("tool-") || part.pluginQuestion || part.pluginProblem || part.background) return false;
+	const name = part.type.slice("tool-".length);
+	const builtin = builtinRenderer(name);
+	if (builtin !== undefined) return builtin === ToolCallCard;
+	return name !== SEND_TO_USER_TOOL && !renderers.some(entry => entry.renderer.toolName === name) && !isPluginDispatch(part, jobs);
+}
+
 /** Ordinary tools retain the expandable trace; accepted background calls use
  * the native dispatch/status card. Custom renderers replace either default body.
  * Disabled, failed, or uninstalled renderers never make native results vanish. */
@@ -83,15 +109,8 @@ export function PluginToolRenderer({ part, fallback: suppliedFallback }: { part:
 			...(pluginId !== undefined && taskId !== undefined && status !== undefined ? { background: { pluginId, taskId, status } } : {}), signal,
 		});
 	}, [registration, toolName, part.toolCallId, part.input, part.state, part.output, part.errorText, content, details, isError, pluginId, taskId, status]);
-	// Native ACK details identify dispatch even before the jobs feed catches up.
-	// A later synthetic result must not turn back into its original dispatch.
-	const ack = details as { jobId?: unknown; dispatched?: unknown } | null | undefined;
-	const dispatched = !background && part.state === "output-available" && !isError && (
-		jobs.some(job => job.kind === "plugin" && job.toolCallId === part.toolCallId) ||
-		(ack !== null && typeof ack === "object" && typeof ack.jobId === "string" && ack.dispatched === true)
-	);
 	if (part.pluginQuestion) return <p role="status" className="text-xs text-muted-foreground">Question unavailable</p>;
-	const fallback = suppliedFallback ?? (dispatched
+	const fallback = suppliedFallback ?? (isPluginDispatch(part, jobs)
 		? <DispatchCard kind="plugin" toolCallId={part.toolCallId ?? ""} />
 		: <ToolCallCard part={toolFallbackPart(part)} />);
 	if (!registration || !isToolState(part.state)) return fallback;
@@ -110,10 +129,8 @@ export function ToolPartRenderer({ part }: { part: LhViewPart }) {
 	// validator error text, including when the renderer is missing.
 	if (part.pluginQuestion) return <p role="status" className="text-xs text-muted-foreground">Question unavailable</p>;
 	const toolName = part.type.slice("tool-".length);
-	const Builtin = Object.hasOwn(artifactRenderers, toolName) ? artifactRenderers[toolName] : undefined;
-	const reserved = Builtin || toolName === "plan_init" || (QUESTION_TOOLS as readonly string[]).includes(toolName);
-	if (reserved && part.state === "input-streaming") return <LiveToolCard part={part as ArtifactPartProps["part"]} />;
-	if (Builtin) return <Builtin part={part as ArtifactPartProps["part"]} />;
-	if (reserved) return null;
-	return <PluginToolRenderer part={part} />;
+	const Builtin = builtinRenderer(toolName);
+	if (Builtin === undefined) return <PluginToolRenderer part={part} />;
+	if (part.state === "input-streaming") return <LiveToolCard part={part as ArtifactPartProps["part"]} />;
+	return Builtin ? <Builtin part={part as ArtifactPartProps["part"]} /> : null;
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { ChevronRight } from "lucide-react";
+import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import type { ArtifactPartProps } from "@/src/core";
 
 /**
@@ -8,10 +9,8 @@ import type { ArtifactPartProps } from "@/src/core";
  * one-liner per synchronous tool call — the tool name plus the headline
  * argument — expandable to the full input and output. The user's spec:
  * "at least the tool name; for read, the file name; everything collapsed
- * by default; not distracting — background stuff." Unregistered tools
- * still render nothing (chat.tsx's registry default); this card is only
- * for the learner-filesystem set (read/ls/find/grep) where the call IS
- * worth a trace in the transcript.
+ * by default; not distracting — background stuff." Also the fallback for
+ * ordinary tools without their own presentation.
  */
 
 interface ToolCallPart {
@@ -73,8 +72,8 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 			data-tool={tool}
 			className="group my-1 w-full max-w-2xl select-none"
 		>
-			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
-				<span className={`font-medium uppercase tracking-wide ${failed ? "text-error" : ""}`}>
+			<summary onClick={blurAfterPointerClick} className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground focus-visible:bg-accent [&::-webkit-details-marker]:hidden">
+				<span className={`min-w-0 wrap-anywhere font-medium uppercase tracking-wide ${failed ? "text-error" : ""}`}>
 					{tool}
 				</span>
 				{arg && <span className="truncate">{arg}</span>}
@@ -111,7 +110,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 					</div>
 				) : (
 					p.state !== "output-available" && (
-						<div className="text-muted-foreground italic">running…</div>
+						<div className="text-muted-foreground italic">{p.state === "input-streaming" ? "running…" : "No result"}</div>
 					)
 				)}
 			</div>

@@ -40,19 +40,22 @@ export function applyExpandByDefault(kind: DisclosureKind, open: boolean): void 
 	setAll(kind, open);
 }
 
-export function useDisclosure(kind: DisclosureKind) {
+/** A tool group joins the thinking shortcut only once it contains thinking. */
+export function useDisclosure(kind: DisclosureKind, enabled = true) {
 	const expandByDefault = useAppearance().appearance.expandByDefault[kind];
-	const [open, setOpen] = useState(() => kindOpen(kind, expandByDefault));
+	const [open, setOpen] = useState(() => enabled && kindOpen(kind, expandByDefault));
 	useEffect(() => {
+		if (!enabled) return;
 		const subscribed = listeners[kind];
 		subscribed.add(setOpen);
 		// A keyboard set that landed between this block's render and its
 		// subscription would otherwise be missed.
 		const set = keyboardSets[kind];
 		if (set !== undefined) setOpen(set);
+		else if (expandByDefault) setOpen(true);
 		return () => {
 			subscribed.delete(setOpen);
 		};
-	}, [kind]);
+	}, [kind, enabled, expandByDefault]);
 	return [open, setOpen] as const;
 }
