@@ -156,6 +156,12 @@ export function activate(ctx: PluginFrontendContext): void {
     if (topic === "tutor-appended" && typeof data === "string") refresh(data);
   });
   ctx.onResync(() => refresh());
+  // Send can beat the 500 ms autosave. Finish this notebook's pending
+  // write first, without copying any Markdown into the submitted message.
+  ctx.registerSubmissionInterceptor({
+    id: "save-notes",
+    intercept(_input, { sessionId }) { return notes.beforeSubmission(sessionId); },
+  });
   const earlyFlush = () => { if (document.visibilityState === "hidden") notes.flushPending(); };
   document.addEventListener("visibilitychange", earlyFlush, { signal: ctx.signal });
   window.addEventListener("pagehide", notes.flushPending, { signal: ctx.signal });

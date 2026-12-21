@@ -84,6 +84,33 @@ test("autosave waits for 500 ms of inactivity; close flushes only its session an
   assert.equal(f.writes.length, 3);
 });
 
+test("immediate Send flushes only its session, waits for the write, and never discards a failed draft", async () => {
+  const f = fixture();
+  const current = f.mount("teach"), other = f.mount("practice");
+  await turn();
+  current.note.edit("梅干し");
+  other.note.edit("not part of this send");
+  const hold = deferred<void>();
+  f.setSave(() => hold.promise);
+  let ready = false;
+  const send = Promise.resolve(f.open.beforeSubmission("teach")).then(() => { ready = true; });
+  await turn();
+  assert.equal(ready, false);
+  assert.deepEqual(f.writes, [{ id: "teach", text: "梅干し", expected: null }]);
+  hold.resolve();
+  await send;
+  assert.equal(f.snapshots.get("teach")?.text, "梅干し");
+  assert.equal(other.state().dirty, true);
+  f.setSave(async () => { throw new Error("disk full"); });
+  current.note.edit("not saved");
+  await f.open.beforeSubmission("teach");
+  assert.equal(current.state().text, "not saved");
+  assert.equal(current.state().error?.kind, "save");
+  await f.open.beforeSubmission("teach");
+  assert.equal(f.writes.length, 2, "no implicit retry of an error");
+  f.scope.abort();
+});
+
 test("refresh updates the open note only; delayed reads never replace new keystrokes", async () => {
   const f = fixture();
   const panel = f.mount("teach");

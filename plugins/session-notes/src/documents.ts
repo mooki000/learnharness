@@ -51,6 +51,7 @@ export class NoteDocument {
     private readonly schedule: Schedule, private readonly signal: AbortSignal, private readonly changed: () => void) {}
 
   get dirty() { return this.version !== this.saved; }
+  get pendingSave() { return this.dirty && !this.error; }
 
   private state(): DocumentState {
     return { text: this.text, dirty: this.dirty, saving: this.writing !== null, reloading: this.reloading, reset: this.reset, error: this.error };
@@ -239,6 +240,12 @@ export function createDocuments(storage: NoteStorage, signal: AbortSignal, sched
     return document;
   }
   return Object.assign(open, {
+    beforeSubmission(id: string) {
+      const note = documents.get(id);
+      // Don't read closed notebooks or retry an existing conflict. Save
+      // failures stay visible in the editor without blocking the lesson.
+      if (note?.pendingSave) return note.flush().catch(() => {});
+    },
     refresh(id?: string) {
       const active = id === undefined ? [...documents.values()] : [documents.get(id)];
       return Promise.all(active.map(note => note?.refresh()));
