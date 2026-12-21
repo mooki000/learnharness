@@ -171,11 +171,12 @@ test("a call without a key or a lesson is refused, and a plugin that fails does 
 test("fragments become turns: a gap or the other speaker starts a new one, and only finished turns are final", async (t) => {
 	const c = await call(t);
 	c.say("user", "昨日は"); c.say("user", "映画を見ました。");
-	c.say("assistant", "いいですね。");
+	c.say("assistant", "いいですね。", -100); c.say("user", "とても。", -350);
+	c.say("assistant", "そうですか。");
 	c.say("user", "はい。");
 	c.say("user", "楽しかった。", 3000);
 	assert.deepEqual(c.manager.transcript("one")!.map((entry) => [entry.role, entry.turn, entry.text, entry.final]), [
-		["user", 1, "昨日は映画を見ました。", true], ["assistant", 1, "いいですね。", false], ["user", 2, "はい。", true], ["user", 3, "楽しかった。", false],
+		["user", 1, "昨日は映画を見ました。とても。", true], ["assistant", 1, "いいですね。そうですか。", false], ["user", 2, "はい。", true], ["user", 3, "楽しかった。", false],
 	]);
 	await c.manager.stop("one");
 	assert.ok(c.record.liveTranscript!.every((entry) => entry.final), "hanging up finishes what was open");
