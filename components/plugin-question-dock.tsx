@@ -73,9 +73,19 @@ export function PluginQuestionDockContent({ viewReader, widthPreference, snapsho
 		catch { generation.fail(); }
 		return () => { if (lease.current === generation) lease.current = null; generation.dispose(); container.remove(); };
 	}, [key, chatId, mountRegistration]);
+	const interactive = expanded && canonicalReady && ready && !reveal && !failed;
 	useLayoutEffect(() => {
 		if (lease.current && (leaseRegistration.current !== registration || leaseKey.current !== key || !mountRegistration)) { lease.current.dispose(); lease.current = null; }
-		lease.current?.update(draft.answer, expanded && canonicalReady && ready && !reveal && !failed);
+		lease.current?.update(draft.answer, interactive);
+	});
+	// The keyboard comes with the card, so that a row of cards can be answered without a click
+	// for each: once, when a card opens, and only while nothing else on the page holds it.
+	const handedOver = useRef<string | null>(null);
+	useEffect(() => {
+		if (!interactive || handedOver.current === key || leaseKey.current !== key || !lease.current?.mounted) return;
+		handedOver.current = key;
+		const dock = root.current!, holder = dock.ownerDocument.activeElement;
+		if ((!holder || holder === dock.ownerDocument.body || dock.contains(holder)) && isInteractionScopeEligible(dock, controller)) lease.current.focus();
 	});
 	const widthLease = sameLease && mountRegistration && available && !failed && lease.current?.props.chatId === chatId ? lease.current : null;
 	useEditorWidthPreference(widthLease, expanded && !reveal && canonicalReady && ready, widthPreference);

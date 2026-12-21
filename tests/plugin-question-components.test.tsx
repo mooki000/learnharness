@@ -95,6 +95,24 @@ async function fixture(options: { prepareSubmission?: PreparePluginQuestionSubmi
 	return { state, draft, render, delivery, mount, get registration() { return registration; }, replaceRegistration(next: QuestionRendererRegistration | undefined) { registration = next; }, commandSubmit, get editorProps() { return editorProps; }, get dictation() { return dictation; }, get socket() { return Socket.all.at(-1)!; } };
 }
 
+test("a card takes the keyboard when it opens, once, and never from something that holds it", async () => {
+	const f = await fixture({ check: true });
+	assert.equal(document.activeElement, document.body, "the learner reads first");
+	Object.assign(f.state, { reveal: false, expanded: true });
+	await f.render();
+	assert.equal(document.activeElement?.id, "plugin-editor");
+	(document.activeElement as HTMLElement).blur();
+	await f.render();
+	assert.equal(document.activeElement, document.body, "leaving the card is respected");
+	f.state.snapshot = { ...f.state.snapshot, questionId: "q2", occurrence: { ...f.state.snapshot.occurrence, toolCallId: "next" } };
+	await f.render(); await f.render();
+	assert.equal(document.activeElement?.id, "plugin-editor", "the next card of the set");
+	const elsewhere = document.createElement("input"); document.body.append(elsewhere); elsewhere.focus();
+	f.state.snapshot = { ...f.state.snapshot, questionId: "q3", occurrence: { ...f.state.snapshot.occurrence, toolCallId: "third" } };
+	await f.render(); await f.render();
+	assert.equal(document.activeElement, elsewhere);
+});
+
 test("silent plugin preparation keeps its submit latch and current draft without adding progress controls", async () => {
 	const gate = deferred<void>(); let preparations = 0, captured: ChatInput | undefined;
 	const f = await fixture({ prepareSubmission: async (capture, valid) => {
@@ -224,9 +242,8 @@ async function pressQuestionKey(key: string, extra = {}) {
 test("native plugin question editor uses controlled option UI without bypassing capture, field cycle or host submission", async () => {
 	const calls: string[] = [];
 	const f = await fixture({ choiceEditor: true, thinking: true, handleKeyDown(key) { calls.push(key); return key === "Escape" ? "handled" : "pass"; } });
-	await pressQuestionKey("Tab");
 	const a = document.querySelector<HTMLElement>('[role="radio"][aria-label="Choice A"]')!, b = document.querySelector<HTMLElement>('[role="radio"][aria-label="Choice B"]')!;
-	assert.ok(document.activeElement === a, "host editor focus delegates to selected/first widget option");
+	assert.ok(document.activeElement === a, "the card opens with the keyboard on the selected/first widget option");
 	assert.equal((await pressQuestionKey("ArrowDown")).defaultPrevented, true); assert.ok(document.activeElement === b);
 	assert.deepEqual(f.draft.answer, { status: "empty" });
 	assert.equal((await pressQuestionKey(" ")).defaultPrevented, false, "capture leaves Space to the option button");
