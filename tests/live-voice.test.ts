@@ -34,7 +34,8 @@ import {
 	type LiveSidebandSocket,
 } from "../src/server/live/transport.ts";
 import { createLiveSessionManager, LiveSessionError, type LiveSessionDeps } from "../src/server/live/session-manager.ts";
-import { gatherLiveContext } from "../src/server/plugin-live-context.ts";
+import { gatherLiveContext, livePluginNote } from "../src/server/plugin-live-context.ts";
+import { handoffContext, spokenHandoff } from "../src/core/live-handoff.ts";
 const FAKE_JWT = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({
 	"https://api.openai.com/auth": { chatgpt_account_id: "acct_live_123" },
 })).toString("base64url")}.sig`;
@@ -1797,6 +1798,32 @@ test("gatherLiveContext asks every active plugin for liveContext with the chat i
 	assert.deepEqual(calls.map((call) => call.id), ["first", "second", "blank", "odd", "none"]);
 	assert.deepEqual(calls[0], { id: "first", operation: "liveContext", input: { chatId: "chat_x" } });
 	assert.equal(await gatherLiveContext({ list: () => [], call: async () => undefined }, { chatId: "chat_x" }), undefined);
+});
+
+test("the preview uses only the selected active plugin and the real profile limits", async () => {
+	const seen: string[] = [];
+	const host = {
+		list: () => ["japanese", "notes"].map(id => ({ id, enabled: true, status: "active" as const })),
+		call: async (id: string) => { seen.push(id); return { text: "Speak slowly.", profile: '{"word":"水"}' }; },
+	};
+	const api = await livePluginNote(host, "japanese", { chatId: "lesson", profile: true });
+	assert.equal(api?.profile, '{"word":"水"}');
+	assert.equal((await livePluginNote(host, "japanese", { chatId: "lesson" }))?.profile, undefined);
+	assert.equal(await livePluginNote(host, "other", { chatId: "lesson" }), undefined);
+	assert.deepEqual(seen, ["japanese", "japanese"]);
+});
+
+test("explicit handoff commands are not general practice, negation or example sentences", () => {
+	assert.equal(spokenHandoff("Send this to chat for listening practice."), "listening");
+	assert.equal(spokenHandoff("Let's continue in chat."), "continue");
+	assert.equal(spokenHandoff("Please send this to the main chat for listening and speaking practice."), "mixed");
+	assert.equal(spokenHandoff("チャットでスピーキングの練習をしてください。"), "speaking");
+	for (const text of ["No, don't send this to chat", "How do I say send this to chat?", "Can we practice listening?", "チャットに送らないで"]) assert.equal(spokenHandoff(text), undefined);
+	const entries = Array.from({ length: 13 }, (_, n) => ({ role: "user" as const, turn: n + 1, final: n !== 11, text: `utterance-${n + 1}.` }));
+	const text = handoffContext({ id: "bookmark", focus: "speaking", user: 12, assistant: 0 }, entries);
+	assert.match(text, /utterance-4\./);
+	assert.match(text, /utterance-11\./);
+	assert.doesNotMatch(text, /utterance-(?:3|12|13)\./);
 });
 
 test("an unanswered question suppresses API study hints without losing speech guidance", async () => {

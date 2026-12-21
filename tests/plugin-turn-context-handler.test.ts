@@ -85,12 +85,13 @@ test("with a question already open nothing is gathered at all, and a failing gat
 });
 
 /** One quiz answer through the handler, onto an open question; returns the stored result and the model's view. */
-async function answered(gather: (query: TurnContextInput) => Promise<string | undefined>, liveOptions?: { live?: boolean }) {
+async function answered(gather: (query: TurnContextInput) => Promise<string | undefined>, liveOptions?: { live?: boolean }, beforeAnswer?: (chatId: string) => void) {
 	const chat = chatStore.createChat("Synthetic turn-context answer test");
 	chatStore.saveSettings(chat.id, { model: { provider, id: "chat-model" } });
 	// A complete quiz call, so that it is a question waiting for its answer.
 	const quiz = { ...openQuiz, content: [{ type: "toolCall", id: "call-quiz", name: "quiz", arguments: { question: "Which planet is closest to the sun?", options: [{ label: "Venus" }, { label: "Mercury" }, { label: "Mars" }], correctAnswer: "Mercury", explanation: "Mercury is the innermost planet.", type: "check", nodeId: "planet-order" } }] } as unknown as LhMessage;
 	chatStore.saveMessages(chat.id, [quiz]);
+	beforeAnswer?.(chat.id);
 	faux.setResponses([fauxAssistantMessage([fauxText("done")])]);
 	sent.length = 0;
 	const answer = { kind: "quiz", questionText: "q", dontKnow: false, answers: [{ label: "a", index: 0 }], correct: true } as never;
@@ -100,6 +101,45 @@ async function answered(gather: (query: TurnContextInput) => Promise<string | un
 	if (handle) await new Response(handle.subscribe()).text();
 	return { chat, stored: chatStore.getChat(chat.id)!.messages.find(message => message.role === "toolResult")! };
 }
+
+test("practice waits for an open quiz and rides the real answer once without grading the transcript", async () => {
+	const { handleLiveHandoffRequest } = await import("../src/server/live/session-manager.ts");
+	const put = (id: string, action: object) => handleLiveHandoffRequest(id, new Request("http://local/live", { method: "PUT", body: JSON.stringify(action) }));
+	const { chat, stored } = await answered(async query => {
+		const result = await put(query.chatId, { focus: "mixed" });
+		assert.equal((await result.json()).status, "queued");
+		assert.equal((await put(query.chatId, { focus: "listening" })).status, 409);
+		assert.equal(chatStore.getChat(query.chatId)?.messages.length, 1);
+		assert.ok(!("liveHandoff" in chatStore.listChats().find(c => c.id === query.chatId)!));
+		return "Keep the lesson note.";
+	}, undefined, id => {
+		chatStore.updateLiveTranscript(id, () => [{ role: "user", turn: 1, text: "I mix up へ and に.", final: true }]);
+	});
+	assert.match(stored.lhContext!, /Keep the lesson note.*Live Voice → main lesson.*listening \+ speaking practice.*へ and に/su);
+	assert.equal(chatStore.getChat(chat.id)?.liveHandoff, undefined);
+	assert.doesNotMatch(JSON.stringify(stored.content), /へ and に/);
+	const pair = sent[0]!.messages.slice(-2);
+	assert.deepEqual(pair.map(m => m.role), ["assistant", "toolResult"]);
+	assert.match(JSON.stringify(pair[1]!.content), /へ and に/);
+});
+
+test("a cancelled handoff stays out of the answer and stale cancel cannot remove its replacement", async () => {
+	const { handleLiveHandoffRequest } = await import("../src/server/live/session-manager.ts");
+	const { stored } = await answered(async ({ chatId }) => {
+		const put = (action: object) => handleLiveHandoffRequest(chatId, new Request("http://local/live", { method: "PUT", body: JSON.stringify(action) }));
+		const first = await (await put({ focus: "listening" })).json();
+		assert.equal((await put({ cancel: first.pending.id })).status, 200);
+		const next = await (await put({ focus: "speaking" })).json();
+		assert.equal((await put({ cancel: first.pending.id })).status, 409);
+		assert.equal(chatStore.getChat(chatId)?.liveHandoff?.id, next.pending.id);
+		assert.equal((await put({ cancel: next.pending.id })).status, 200);
+		return "Ordinary lesson";
+	}, undefined, id => {
+		chatStore.updateLiveTranscript(id, () => [{ role: "user", turn: 1, text: "Private", final: true }]);
+	});
+	assert.equal(stored.lhContext, "Ordinary lesson");
+	assert.doesNotMatch(JSON.stringify(sent[0]!.messages), /Private/);
+});
 
 test("an answer stores the gathered background on its result and the model receives it inside that result", async () => {
 	const queries: TurnContextInput[] = [];

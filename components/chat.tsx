@@ -51,7 +51,8 @@ import { dockContainerMax, layoutFontKey, questionCardGeometry, rootRem, type Qu
 import { QueuedSteersBody, type QueuedSteerLine } from "@/components/queued-steers";
 import { DictationBar, finishDictation, joinDictation, useDictation, type Dictation } from "@/components/dictation";
 import { useDictationActive } from "@/components/dictation-state";
-import { LiveCaptionStrip, LiveVoiceBar, useLiveVoice } from "@/components/live-voice";
+import { LiveVoiceError, LiveVoiceBar, useLiveVoice } from "@/components/live-voice";
+import { useTranscriptPanel } from "./live-transcript";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -1287,6 +1288,7 @@ export function Chat({
 	const retryable = !pluginOwnsDock && (status === "ready" || status === "error") && !busy && !compacting && endsInFailedTurn(nativeMessages);
 	const retryFailedTurn = () => retryFailedResponse(send, draftRef);
 	const sendAllowed = !pluginOwnsDock && reconciliation === "ready" && !pending && !activeProblem && !compacting && !submissionRunner.occupied;
+	const transcriptPanel = useTranscriptPanel(surfaceTarget, liveVoice, !sendAllowed || busy);
 	const pendingTextTarget = textTarget();
 	const pendingTextInput = !!pendingTextTarget && !!pluginManager?.hasPendingSubmissionInput(pendingTextTarget);
 	const pendingThinkingTarget = thinkingTarget();
@@ -2221,6 +2223,7 @@ export function Chat({
 					{/* The plan chip (owner, plan-placement round): session-level
 					    structure beside the phase chip — access to the full-DAG popup
 					    at every width; the marginalia is the wide-screen glance view. */}
+					{transcriptPanel.button}
 					{planTree && (
 						<Hint label={planOpen ? "Close the plan" : "Open the full plan"} side="bottom">
 							<button
@@ -2345,7 +2348,7 @@ export function Chat({
 					cliContextWindow={cliContextWindowOf(nativeMessages)}
 					pricing={pricing}
 					onReserve={reportDockReserve}
-					liveBanner={liveVoice.active || liveVoice.error || liveVoice.transcriptHistory.length > 0 ? <LiveCaptionStrip live={liveVoice} /> : undefined}
+					liveBanner={!liveVoice.active && liveVoice.error ? <LiveVoiceError live={liveVoice} /> : undefined}
 					dictationSlot={
 						liveVoice.active ? (
 							<LiveVoiceBar live={liveVoice} />
@@ -2485,6 +2488,7 @@ export function Chat({
 				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
 				</div>
 			</div>
+			{transcriptPanel.panel}
 			<RightPanelRegion regionRef={rightPanelRef} onNativeClose={closeSideThread} onNativeFloat={floatSideThread} nativeTarget={surfaceTarget}
 				nativeThread={sideThread.state?.mode === "panel" ? { threadId: sideThread.state.threadId, segmentId: sideThread.state.segmentId } : undefined}
 				nativeRestored={sideThread.state?.restored} native={sideThread.state?.mode === "panel" && (
@@ -2765,7 +2769,7 @@ export function DockOverlay({
 	/** The dictation strip (STT wave): rendered in the stats bar's middle
 	 *  slot — the mic button + live meter (components/dictation.tsx). */
 	dictationSlot?: React.ReactNode;
-	/** Optional live-voice caption strip rendered above the composer shell. */
+	/** Live Voice errors remain visible even when its panel is closed. */
 	liveBanner?: React.ReactNode;
 	/** Esc in a pending question's field stops dictation (the strip is the
 	 *  stats bar's; the stop belongs to the page-owned hook, threaded down). */

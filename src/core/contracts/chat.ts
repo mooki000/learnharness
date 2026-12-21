@@ -12,6 +12,7 @@ import type { PlanNodeStatus, PlanTree } from "./plan.ts";
 import type { EmissionStats } from "./graph.ts";
 import type { CodexSpeed } from "../codex-speed.ts";
 import type { LiveTranscriptEntry } from "./live.ts";
+import type { LiveHandoff } from "../live-handoff.ts";
 
 // ─── Chat records (the session store's on-disk format) ───────────────────────
 
@@ -51,6 +52,8 @@ export interface ChatRecord {
 	sideChats?: SideChatThread[];
 	/** Durable Live Voice spoken transcript, appended across voice reconnects. */
 	liveTranscript?: LiveTranscriptEntry[];
+	/** One learner-requested practice transition, consumed with the next eligible input. */
+	liveHandoff?: LiveHandoff;
 	/** Schema version. Absence denotes version 1; writes stamp the current
 	 * supported version. Reads refuse records stamped newer than this build
 	 * so a downgraded app cannot rewrite an unsupported record. */

@@ -3,6 +3,7 @@
  * the original model and voices; the OpenAI API has its own voice catalog.
  */
 
+import type { LiveFocus } from "../live-handoff.ts";
 export const LIVE_MODEL = "gpt-live-1-codex";
 
 export const LIVE_VOICES = [
@@ -100,5 +101,6 @@ export type LiveClientEvent =
 	| { type: "phase"; phase: LivePhase }
 	| { type: "transcript"; entry: LiveTranscriptEntry }
 	| { type: "delegated"; text: string }
+	| { type: "handoff"; focus: LiveFocus }
 	| { type: "error"; message: string }
 	| { type: "ended"; error?: string };

@@ -76,6 +76,8 @@ export {
 	liveAvailabilityResponse,
 	handleLiveStartRequest,
 	handleLiveEventsRequest,
+	handleLiveHandoffRequest,
+	handleLivePreviewRequest,
 	handleLivePauseRequest,
 	handleLiveStopRequest,
 	liveSessionManager,

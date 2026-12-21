@@ -58,6 +58,8 @@ export interface PluginTaskRecordStore {
 export interface ChatWriteOptions {
 	/** Native ACP input and settlement must commit by rename, even without a resume reference. */
 	nativeSettlement?: boolean;
+	/** Clear only this queued voice request in the same write as its admitted input. */
+	consumeLiveHandoff?: string;
 }
 
 export interface ChatStore {
@@ -114,6 +116,8 @@ export interface ChatStore {
 	 *  saves. Returns the stored entries, or null when the chat is unknown.
 	 *  Silent; does not bump updatedAt. */
 	updateLiveTranscript(id: string, update: (entries: LiveTranscriptEntry[]) => LiveTranscriptEntry[]): LiveTranscriptEntry[] | null;
+	/** Compare-and-set one session's pending practice request. */
+	setLiveHandoff(id: string, expected: string | undefined, next: ChatRecord["liveHandoff"]): boolean;
 }
 
 // ─── GraphStore — the append-only evidence ledgers (data/graph) ──────────────

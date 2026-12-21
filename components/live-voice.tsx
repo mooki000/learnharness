@@ -1,13 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AudioLinesIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CopyIcon, Loader2Icon, MicIcon, MicOffIcon, PauseIcon, PlayIcon, SquareIcon, XIcon } from "lucide-react";
+import { AudioLinesIcon, CheckIcon, ChevronDownIcon, Loader2Icon, MicIcon, MicOffIcon, PauseIcon, PlayIcon, SquareIcon, XIcon } from "lucide-react";
 import {
 	DEFAULT_LIVE_VOICE,
 	isLiveVoice,
 	sanitizeLiveTranscript,
 	upsertLiveTranscript,
 	type LiveAvailability,
+	type LiveFocus,
+	type LiveHandoff,
 	type LiveClientEvent,
 	type LivePhase,
 	type LiveTranscriptEntry,
@@ -54,7 +56,12 @@ export interface LiveVoiceController {
 	paused: boolean;
 	muted: boolean;
 	voice: LiveVoiceId;
-	transcript: LiveTranscriptEntry | null;
+	handoff: {
+		pending?: LiveHandoff;
+		busy: boolean;
+		message?: string;
+		run(action: { focus: LiveFocus } | { cancel: string } | { send: string }): Promise<void>;
+	};
 	transcriptHistory: readonly LiveTranscriptEntry[];
 	error: string | null;
 	setVoice: (voice: LiveVoiceId) => void;
@@ -171,6 +178,11 @@ export function useLiveVoice({
 	const pausedRef = useRef(false);
 	const mutedRef = useRef(false);
 	const transcriptGenRef = useRef(0);
+	const [handoffState, setHandoff] = useState<{ chatId: string; pending?: LiveHandoff; busy: boolean; message?: string }>({ chatId, busy: false });
+	const handingOff = useRef(false);
+	const handoffGen = useRef(0);
+	const pending = handoffState.chatId === chatId ? handoffState.pending : undefined;
+	const liveUrl = `/api/chats/${encodeURIComponent(chatId)}/live`;
 	const generationRef = useRef(0);
 	const startingRef = useRef(false);
 	const releaseMicrophone = useRef<(() => void) | null>(null);
@@ -181,12 +193,14 @@ export function useLiveVoice({
 	useEffect(() => {
 		let cancelled = false;
 		const gen = ++transcriptGenRef.current;
+		const revision = ++handoffGen.current;
 		void (async () => {
 			try {
 				const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/live`, { cache: "no-store" });
 				if (!res.ok || cancelled || transcriptGenRef.current !== gen) return;
-				const data = (await res.json()) as { transcript?: unknown };
+				const data = (await res.json()) as { transcript?: unknown; pending?: LiveHandoff };
 				if (cancelled || transcriptGenRef.current !== gen) return;
+				if (revision === handoffGen.current) setHandoff({ chatId, pending: data.pending, busy: false });
 				const persisted = sanitizeLiveTranscript(data.transcript, { markFinal: true });
 				setHistoryState((prev) => {
 					if (prev.chatId === chatId && prev.entries.length > 0) {
@@ -200,8 +214,24 @@ export function useLiveVoice({
 				});
 			} catch { /* ignore transient hydration failure */ }
 		})();
-		return () => { cancelled = true; };
+		return () => { cancelled = true; handoffGen.current++; handingOff.current = false; };
 	}, [chatId]);
+
+	const syncHandoff = useCallback(async () => {
+		if (handingOff.current) return;
+		const revision = ++handoffGen.current;
+		try {
+			const res = await fetch(`${liveUrl}?view=handoff`, { cache: "no-store" });
+			if (!res.ok) return;
+			const data = await res.json() as { pending?: LiveHandoff };
+			if (revision !== handoffGen.current) return;
+			setHandoff(previous => previous.chatId === chatId && previous.pending?.id === data.pending?.id
+				? previous : { chatId, busy: false, pending: data.pending });
+		} catch { /* A reconnect or the next turn will refresh the queue. */ }
+	}, [chatId, liveUrl]);
+	useServerEvent("record-changed", event => { if (event.chatId === chatId) void syncHandoff(); });
+	useServerEvent("turn-settled", event => { if (pending && event.chatId === chatId) void syncHandoff(); });
+	useServerResync(syncHandoff);
 
 	const updateAvailability = useCallback((next: LiveAvailability) => {
 		const previous = latestAvailability.current;
@@ -316,6 +346,31 @@ export function useLiveVoice({
 		if (reconnect && gen === generationRef.current) await reconnect();
 	}, [chatId, teardownLocal]);
 	const stop = useCallback(() => disconnect(), [disconnect]);
+
+	const runHandoff = useCallback<LiveVoiceController["handoff"]["run"]>(async action => {
+		if (handingOff.current || startingRef.current) return;
+		handingOff.current = true;
+		const revision = ++handoffGen.current;
+		setHandoff(old => ({ chatId, pending: old.chatId === chatId ? old.pending : undefined, busy: true }));
+		try {
+			if ("focus" in action && liveIdRef.current) await stop();
+			if (revision !== handoffGen.current) return;
+			const response = await fetch(liveUrl, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(action) });
+			const result = await response.json() as { status?: string; pending?: LiveHandoff; error?: string };
+			if (revision !== handoffGen.current) return;
+			if (!response.ok) throw new Error(result.error ?? "Could not send to chat.");
+			setHandoff({ chatId, pending: result.pending, busy: false,
+				message: result.error ?? (result.status === "sent" ? "Sent to the main tutor." : undefined) });
+		} catch (err) {
+			if (revision === handoffGen.current) setHandoff(old => ({ ...old, busy: false,
+				message: err instanceof Error ? err.message : "Check the lesson before trying again." }));
+		} finally {
+			if (revision === handoffGen.current) {
+				handingOff.current = false;
+				void syncHandoff();
+			}
+		}
+	}, [chatId, liveUrl, stop, syncHandoff]);
 
 	// Clean up on chat change, unmount, or page unload.
 	useEffect(() => {
@@ -467,6 +522,8 @@ export function useLiveVoice({
 							chatId,
 							entries: upsertLiveTranscript(prev.chatId === chatId ? prev.entries : [], event.entry),
 						}));
+					} else if (event.type === "handoff") {
+						void runHandoff({ focus: event.focus });
 					} else if (event.type === "error") {
 						setError(event.message);
 					} else if (event.type === "ended") {
@@ -489,10 +546,10 @@ export function useLiveVoice({
 			setError(formatLiveStartError(err));
 			void stop();
 		}
-	}, [chatId, mode, monitorRemoteAudio, refreshAvailability, stop, updateAvailability, voice]);
+	}, [chatId, mode, monitorRemoteAudio, refreshAvailability, runHandoff, stop, updateAvailability, voice]);
 
 	const start = useCallback(async () => {
-		if (releaseMicrophone.current) return;
+		if (releaseMicrophone.current || handingOff.current) return;
 		if (typeof window === "undefined" || typeof RTCPeerConnection === "undefined" || !navigator.mediaDevices?.getUserMedia) {
 			setError("Live voice requires browser microphone and WebRTC support.");
 			return;
@@ -576,16 +633,20 @@ export function useLiveVoice({
 	}, []);
 
 	const clearError = useCallback(() => setError(null), []);
-	const clearTranscript = useCallback(() => {
-		transcriptGenRef.current += 1;
-		setHistoryState({ chatId, entries: [] });
-		void fetch(`/api/chats/${encodeURIComponent(chatId)}/live?clearTranscript=1`, {
-			method: "DELETE",
-		}).catch(() => {});
-	}, [chatId]);
+	const clearTranscript = useCallback(async () => {
+		if (handingOff.current || liveIdRef.current || startingRef.current) return;
+		const gen = ++transcriptGenRef.current;
+		try {
+			const res = await fetch(`${liveUrl}?clearTranscript=1`, { method: "DELETE" });
+			if (!res.ok) throw new Error();
+			if (gen === transcriptGenRef.current && !liveIdRef.current) {
+				setHistoryState({ chatId, entries: [] });
+				setHandoff({ chatId, busy: false });
+			}
+		} catch { if (gen === transcriptGenRef.current) setError("Could not clear the transcript."); }
+	}, [chatId, liveUrl]);
 
 	const transcriptHistory = historyState.chatId === chatId ? historyState.entries : [];
-	const transcript = transcriptHistory.at(-1) ?? null;
 
 	const active = serverPhase !== "idle";
 	const effectivePhase: LivePhase = !active
@@ -611,7 +672,8 @@ export function useLiveVoice({
 		paused,
 		muted,
 		voice,
-		transcript,
+		handoff: { pending, busy: handoffState.chatId === chatId && handoffState.busy,
+			message: handoffState.chatId === chatId ? handoffState.message : undefined, run: runHandoff },
 		transcriptHistory,
 		error,
 		setVoice,
@@ -817,165 +879,14 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 	);
 }
 
-export function formatLiveTranscriptText(entries: readonly LiveTranscriptEntry[]): string {
-	return entries
-		.map((entry) => `${entry.role === "user" ? "You" : "Tutor"}: ${entry.text}`)
-		.join("\n\n");
-}
-
-export function LiveCaptionStrip({ live }: { live: LiveVoiceController }) {
-	const [collapsed, setCollapsed] = useState(false);
-	const [copied, setCopied] = useState(false);
-	const listRef = useRef<HTMLDivElement>(null);
-	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	const { transcript, transcriptHistory, phase, active, paused, error } = live;
-	const hasHistory = transcriptHistory.length > 0;
-	const showTranscriptBody = hasHistory && !collapsed;
-	useEffect(() => {
-		return () => {
-			if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-		};
-	}, []);
-
-	useEffect(() => {
-		if (!showTranscriptBody) return;
-		const el = listRef.current;
-		if (!el) return;
-		const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-		if (distanceFromBottom < 80) {
-			el.scrollTop = el.scrollHeight;
-		}
-	}, [showTranscriptBody, transcriptHistory]);
-
-	const handleCopy = () => {
-		if (!hasHistory || typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
-		void navigator.clipboard.writeText(formatLiveTranscriptText(transcriptHistory)).then(() => {
-			setCopied(true);
-			if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-			copyTimerRef.current = setTimeout(() => setCopied(false), 1_500);
-		}).catch(() => {});
-	};
-
-	if (!active && !error && !hasHistory) return null;
-
-	return (
-		<div className="pointer-events-auto mb-2 flex flex-col gap-1.5">
-			{!active && error && (
-				<div
-					role="alert"
-					data-testid="live-error-strip"
-					className="flex items-center gap-2 rounded-xl border border-destructive/40 bg-card/90 px-3 py-1.5 text-xs text-destructive shadow-sm backdrop-blur"
-				>
-					<AudioLinesIcon className="size-3.5 shrink-0" />
-					<p className="min-w-0 flex-1 break-words">{error}</p>
-					<button
-						type="button"
-						onClick={live.clearError}
-						aria-label="Dismiss live voice error"
-						className="flex size-5 shrink-0 items-center justify-center rounded text-destructive/80 transition-colors hover:bg-destructive/10 hover:text-destructive"
-					>
-						<XIcon className="size-3" />
-					</button>
-				</div>
-			)}
-			{(active || hasHistory) && (
-				<div
-					data-testid="live-caption-strip"
-					className="overflow-hidden rounded-xl border border-border/60 bg-card/90 text-xs text-muted-foreground shadow-sm backdrop-blur"
-				>
-					<div className="flex items-center gap-2 px-3 py-1.5">
-						<AudioLinesIcon className="size-3.5 shrink-0 text-foreground/70" />
-						<p className="min-w-0 flex-1 truncate">
-							{!active ? (
-								<span className="font-medium text-foreground">
-									Voice transcript ({transcriptHistory.length} {transcriptHistory.length === 1 ? "turn" : "turns"})
-								</span>
-							) : showTranscriptBody ? (
-								<span className="font-medium text-foreground">
-									Live transcript ({transcriptHistory.length}){paused ? " · Paused" : ""}
-								</span>
-							) : transcript ? (
-								<>
-									<span className="mr-1.5 font-medium text-foreground">
-										{transcript.role === "user" ? "You:" : "Tutor:"}
-									</span>
-									<span className="text-foreground/90">{transcript.text}</span>
-								</>
-							) : (
-								<span>
-									{phase === "connecting"
-										? live.mode ? `Connecting to ${PROVIDERS[live.mode].label}…` : "Checking Live Voice provider…"
-										: phase === "paused"
-											? "Live voice paused — click Resume to continue."
-											: phase === "working"
-												? "Tutor is preparing a reply…"
-												: phase === "muted"
-													? "Microphone muted."
-													: "Live voice active — speak naturally in English or Japanese."}
-								</span>
-							)}
-						</p>
-						{hasHistory && (
-							<div className="flex shrink-0 items-center gap-1">
-								<button
-									type="button"
-									onClick={handleCopy}
-									data-testid="live-transcript-copy"
-									aria-label="Copy voice transcript"
-									className="flex h-5 items-center gap-1 rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-								>
-									{copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
-									<span>{copied ? "Copied" : "Copy"}</span>
-								</button>
-								<button
-									type="button"
-									onClick={() => setCollapsed((prev) => !prev)}
-									data-testid="live-transcript-toggle"
-									aria-expanded={!collapsed}
-									aria-label={collapsed ? "Expand voice transcript" : "Collapse voice transcript"}
-									className="flex h-5 items-center gap-0.5 rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-								>
-									<span>{collapsed ? "Show" : "Hide"}</span>
-									{collapsed ? <ChevronUpIcon className="size-3" /> : <ChevronDownIcon className="size-3" />}
-								</button>
-								{!active && (
-									<button
-										type="button"
-										onClick={live.clearTranscript}
-										data-testid="live-transcript-dismiss"
-										aria-label="Dismiss voice transcript"
-										className="flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-									>
-										<XIcon className="size-3" />
-									</button>
-								)}
-							</div>
-						)}
-					</div>
-					{showTranscriptBody && (
-						<div
-							ref={listRef}
-							data-testid="live-transcript-list"
-							className="max-h-48 space-y-1.5 overflow-y-auto border-t border-border/50 px-3 py-2 select-text"
-						>
-							{transcriptHistory.map((entry) => (
-								<div
-									key={`${entry.role}:${entry.turn}`}
-									data-testid={`live-transcript-entry-${entry.role}-${entry.turn}`}
-									className="flex items-baseline gap-2 leading-relaxed"
-								>
-									<span className={`shrink-0 font-ui text-[11px] font-medium ${entry.role === "user" ? "text-foreground" : "text-muted-foreground"}`}>
-										{entry.role === "user" ? "You" : "Tutor"}
-									</span>
-									<p className={`min-w-0 flex-1 whitespace-pre-wrap break-words font-prose text-xs ${entry.final ? "text-foreground/90" : "italic text-muted-foreground"}`}>
-										{entry.text}
-									</p>
-								</div>
-							))}
-						</div>
-					)}
-				</div>
-			)}
-		</div>
-	);
+export function LiveVoiceError({ live }: { live: LiveVoiceController }) {
+	return <div role="alert" data-testid="live-error-strip"
+		className="pointer-events-auto mb-2 flex items-center gap-2 rounded-xl border border-destructive/40 bg-card/90 px-3 py-1.5 text-xs text-destructive shadow-sm backdrop-blur">
+		<AudioLinesIcon className="size-3.5 shrink-0" />
+		<p className="min-w-0 flex-1 break-words">{live.error}</p>
+		<button type="button" onClick={live.clearError} aria-label="Dismiss live voice error"
+			className="flex size-5 shrink-0 items-center justify-center rounded text-destructive/80 hover:bg-destructive/10 hover:text-destructive">
+			<XIcon className="size-3" />
+		</button>
+	</div>;
 }

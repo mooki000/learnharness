@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { handoffPrompt, livePractice, spokenHandoff, type LiveFocus } from "../../core/live-handoff.ts";
+import { activeProblemOf, hasUnresolvedQuestion } from "../../core/native-messages.ts";
+import { compactionInFlight } from "../compaction.ts";
+import { emit } from "../../core/events.ts";
 import {
 	DEFAULT_LIVE_VOICE,
 	LIVE_VOICES,
@@ -29,7 +33,7 @@ import {
 } from "../../agent/subscription-bridge.ts";
 import { handleChatInput } from "../chat-handler.ts";
 import { prepareAndSteerChat } from "../jobs.ts";
-import { gatherLiveContext, type LiveContextInput } from "../plugin-live-context.ts";
+import { gatherLiveContext, livePluginNote, type LiveContextInput } from "../plugin-live-context.ts";
 import { getPluginHost } from "../plugins.ts";
 import { sideChats } from "../side-chat.ts";
 import { effectiveSettings, stores } from "../stores.ts";
@@ -501,6 +505,15 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 
 	async function handleDelegation(session: ManagedLiveSession, delegationItemId: string, text: string) {
 		if (session.ended) return;
+		// Check before quiz matching: an open free-text question would
+		// otherwise accept the command as its answer. Only the learner's
+		// transcript can request a switch, never a model's paraphrase.
+		const focus = spokenHandoff(text);
+		if (focus) {
+			if (session.dialogue || spokenHandoff(session.userText) === focus) emitEvent(session, { type: "handoff", focus });
+			else await sendDelegationText(session, delegationItemId, formatAgentFinalMessage("Use Send to chat in Transcript to switch to an exercise."));
+			return;
+		}
 		session.activeDelegationId = delegationItemId;
 		setPhase(session, "working");
 		emitEvent(session, { type: "delegated", text });
@@ -660,7 +673,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 		try {
 			subjectNotes = (await deps.getLiveContext?.({
 				chatId: params.chatId,
-				...(mode === "openai" && !sessionContext.activePrompt && !sessionContext.hasPendingQuestion ? { profile: true } : {}),
+				...profileRequest(mode, sessionContext),
 			}))?.trim() || undefined;
 		}
 		catch (error) { logLiveDiagnostic(`[live] plugin notes unavailable (${params.chatId}): ${error instanceof Error ? error.message : String(error)}`); }
@@ -1084,14 +1097,80 @@ export async function handleLiveStartRequest(chatId: string, request: Request): 
 	}
 }
 
+function profileRequest(mode: LiveAvailability["mode"], snapshot: ReturnType<typeof extractLiveSessionContext>) {
+	return mode === "openai" && !snapshot.activePrompt && !snapshot.hasPendingQuestion ? { profile: true as const } : {};
+}
+
+/** Read the same bounded subject note a new call would use, without
+ * connecting, refreshing credentials or exposing other plugins' prompts. */
+export async function handleLivePreviewRequest(chatId: string, plugin: string): Promise<Response> {
+	const host = await getPluginHost();
+	const record = stores.chatStore.getChat(chatId);
+	if (!record) return Response.json({ error: "Unknown lesson" }, { status: 404 });
+	const mode = liveRoute(defaultDeps()).mode;
+	const snapshot = extractLiveSessionContext(record);
+	const input = { chatId, ...profileRequest(mode, snapshot) };
+	const note = await livePluginNote(host, plugin, input);
+	return Response.json({
+		mode, active: !!liveSessionManager().activeLiveId(chatId),
+		pending: !!snapshot.activePrompt || snapshot.hasPendingQuestion,
+		plan: !!snapshot.planSummary, recent: !!snapshot.recentTurns, priorVoice: !!snapshot.priorVoiceTurns,
+		note: note ?? null,
+	}, { headers: { "Cache-Control": "no-store" } });
+}
+
+/** Reserve one voice request. An open card takes precedence over practice;
+ * the answer's normal admission path will consume the reservation instead. */
+export async function handleLiveHandoffRequest(chatId: string, request: Request): Promise<Response> {
+	const body = await request.json().catch(() => null) as { focus?: unknown; send?: unknown; cancel?: unknown } | null;
+	const store = stores.chatStore;
+	const record = store.getChat(chatId);
+	const fail = (error: string, status = 409) => Response.json({ error }, { status });
+	if (!record) return fail("Unknown lesson.", 404);
+	if (!body || Object.keys(body).length !== 1) return fail("Choose one handoff action.", 400);
+	const changed = () => emit("record-changed", { chatId });
+	let pending = record.liveHandoff;
+	if (typeof body.cancel === "string") {
+		if (!pending || !store.setLiveHandoff(chatId, body.cancel, undefined)) return fail("This request is no longer queued.");
+		changed();
+		return Response.json({ status: "cancelled" });
+	}
+	if (liveSessionManager().activeLiveId(chatId)) return fail("End Live in this lesson before handing off.");
+	if (typeof body.focus === "string" && Object.hasOwn(livePractice, body.focus)) {
+		const history = record.liveTranscript ?? [];
+		const user = history.findLast(entry => entry.role === "user");
+		if (!user) return fail("Speak in this lesson first.");
+		if (pending) return fail("This lesson already has a queued practice request.");
+		pending = { id: randomUUID(), focus: body.focus as LiveFocus, user: user.turn, assistant: history.findLast(entry => entry.role === "assistant")?.turn ?? 0 };
+		if (!store.setLiveHandoff(chatId, undefined, pending)) return fail("The lesson changed. Try again.");
+		changed();
+	} else if (!pending || body.send !== pending.id) return fail("No matching queued request.", 400);
+	const queued = () => stores.chatStore.getChat(chatId)?.liveHandoff?.id === pending.id;
+	if (isTurnRunning(chatId) || compactionInFlight(chatId) || hasUnresolvedQuestion(record.messages) || activeProblemOf(record.messages)) {
+		return Response.json({ status: "queued", pending });
+	}
+	const result = await handleChatInput(chatId, { type: "text", text: handoffPrompt(pending.focus) }, undefined, undefined, undefined, { handoffId: pending.id });
+	if (!result.ok) return queued()
+		? Response.json({ status: "queued", pending, error: "Could not start practice yet. Finish the current task or try again." })
+		: fail("This request is no longer queued. Check the lesson.");
+	return Response.json({ status: "sent" });
+}
+
 export function handleLiveEventsRequest(chatId: string, request: Request): Response {
-	const liveId = new URL(request.url).searchParams.get("liveId")?.trim() ?? "";
+	const params = new URL(request.url).searchParams;
+	if (params.get("view") === "handoff") {
+		const record = stores.chatStore.getChat(chatId);
+		return record ? Response.json({ pending: record.liveHandoff }, { headers: { "Cache-Control": "no-store" } })
+			: Response.json({ error: "Unknown lesson" }, { status: 404 });
+	}
+	const liveId = params.get("liveId")?.trim() ?? "";
 	if (!liveId) {
 		const manager = liveSessionManager();
 		const transcript = manager.getTranscript(chatId);
 		if (transcript === null) return Response.json({ error: "Unknown chat" }, { status: 404 });
 		const activeId = manager.activeLiveId(chatId);
-		return Response.json({ transcript, ...(activeId ? { activeLiveId: activeId } : {}) });
+		const pending = stores.chatStore.getChat(chatId)?.liveHandoff;
+		return Response.json({ transcript, ...(pending ? { pending } : {}), ...(activeId ? { activeLiveId: activeId } : {}) }, { headers: { "Cache-Control": "no-store" } });
 	}
 	const stream = liveSessionManager().subscribe(chatId, liveId);
 	if (!stream) return Response.json({ error: "Live session not found" }, { status: 404 });
@@ -1129,7 +1208,11 @@ export async function handleLiveStopRequest(chatId: string, request: Request): P
 		await manager.stop(chatId, liveId);
 	}
 	if (clear) {
+		if (manager.activeLiveId(chatId) || stores.chatStore.getChat(chatId)?.liveHandoff) {
+			return Response.json({ error: "End Live and resolve queued practice before clearing." }, { status: 409 });
+		}
 		manager.clearTranscript(chatId);
+		emit("record-changed", { chatId });
 	}
 	return Response.json({ ok: true });
 }

@@ -35,6 +35,18 @@ function open(intent: PanelIntent) {
 	};
 }
 
+test("voice transcript layout remembers the tab, only on its lesson and never with transcript payloads", () => {
+	const intent: PanelIntent = { id: ["native-transcript"] };
+	const store = preference();
+	createPanelLayoutStore(store).update(SESSION, open(intent));
+	assert.deepEqual(createPanelLayoutStore(store).get(SESSION).entries, [intent]);
+	assert.deepEqual(createPanelLayoutStore(store).get(["session", "other"]).entries, []);
+	const valid = layout([intent]);
+	for (const candidate of [view(HOME, valid), { key: SESSION, layout: { ...valid, entries: [{ ...intent, text: "private" }] } }]) {
+		assert.equal(readViews(JSON.stringify({ version: 2, views: [candidate] })), undefined);
+	}
+});
+
 test("one synchronous store per document, separate view layouts, stable snapshots and read-only legacy width", () => {
 	const browser = browserStorage({ [LEGACY_WIDTH]: "345.5" });
 	const doc = browser.document();

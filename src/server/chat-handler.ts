@@ -37,6 +37,8 @@ import { providerEventNote } from "../agent/provider-events.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { getPluginAgentContributions, getPluginHost } from "./plugins.ts";
 import { gatherTurnContext, type TurnContextInput } from "./plugin-turn-context.ts";
+import { handoffContext } from "../core/live-handoff.ts";
+import { activeProblemOf } from "../core/native-messages.ts";
 import type { QuestionAnswerData } from "../core/question-core.ts";
 import { preparePluginQuestionSubmission, reconcilePluginQuestionCompatibility, type QuestionTypeResolver } from "./plugin-questions.ts";
 import { searchAvailable, searchProvider } from "./search.ts";
@@ -305,7 +307,7 @@ export async function handleChatInput(
 		: async (query) => gatherTurnContext(await getPluginHost(), query),
 	// FORK: set by Live Voice for a delegated spoken turn. Only plugins hear of it (as `live`
 	// in the turn-context query); it is not stored and changes no message.
-	options: { live?: boolean } = {},
+	options: { live?: boolean; handoffId?: string } = {},
 ): Promise<Response> {
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
@@ -635,6 +637,13 @@ export async function handleChatInput(
 	// Every pre-handoff exit closes waiting views and releases its own claim.
 	try {
 	let appends;
+	const handoff = record.liveHandoff;
+	// An immediate handoff can race a new card, cancellation or another
+	// view's answer during preflight. Never post a stale synthetic request.
+	const blocked = !!handoff && (hasUnresolvedQuestion(record.messages) || !!activeProblemOf(record.messages));
+	if (options.handoffId && (options.handoffId !== handoff?.id || blocked || record.messages.at(-1)?.id !== initialRecord.messages.at(-1)?.id)) {
+		return Response.json({ error: "The lesson or voice request changed." }, { status: 409 });
+	}
 	try {
 		assertPluginQuestionInputAllowed(record.messages, input);
 		// A competing preflight can start compaction during the contribution
@@ -696,6 +705,19 @@ export async function handleChatInput(
 		}
 		emit("record-changed", { chatId });
 		return settledTurnResponse(); // the cheap terminal — no beginTurn, no turn
+	}
+
+	// A queued request rides an actual answer, never the question, a
+	// continuation, an interruption or a retry. Keep tool-call adjacency.
+	let consumeHandoff: string | undefined;
+	if (handoff && !options.live && record.liveHandoff?.id === handoff.id &&
+		(answering || (input.type === "text" && !blocked)) && !activeProblemOf(record.messages)) {
+		const context = [turnContext, handoffContext(handoff, record.liveTranscript ?? [])].filter(Boolean).join("\n\n");
+		const enriched = answering ? withAnswerContext(appends, context, record.messages) : withTurnContext(appends, context, record.messages);
+		if (enriched !== appends) {
+			appends = enriched;
+			consumeHandoff = handoff.id;
+		}
 	}
 
 	// A job wake or browser continuation may have entered preflight before
@@ -770,7 +792,7 @@ export async function handleChatInput(
 		// native session. Keep the saved hint; AGY re-proves it before reuse.
 		if (!buildAgent && conversation.provider !== ANTIGRAVITY_PROVIDER) void closeLiveAcpSession(chatId);
 		if (!stagedAutomatic) {
-			stores.chatStore.saveMessages(chatId, merged, writeOptions);
+			stores.chatStore.saveMessages(chatId, merged, consumeHandoff ? { ...writeOptions, consumeLiveHandoff: consumeHandoff } : writeOptions);
 			inputSaved = true;
 		}
 	} catch (err) {

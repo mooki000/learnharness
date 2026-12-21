@@ -104,6 +104,24 @@ const sideInput = () => document.querySelector<HTMLTextAreaElement>('[data-testi
 const nativeRoot = () => findCurrentSurfaceBoundary(document)?.rightPanel?.getSnapshot().entries.find(entry => entry.id === NATIVE_SIDE_PANEL)?.root;
 const mainInput = () => document.querySelector<HTMLElement>('[data-file-path-input]')!;
 
+test("Transcript restores beside Notes without restarting voice or clearing either tab", async () => {
+	const f = await fixture();
+	try {
+		await f.openPlugin();
+		await f.clickSelector('[data-testid="live-transcript-open"]');
+		assert.deepEqual(f.layout().entries.map(e => e.id), [pluginIdentity, ["native-transcript"]]);
+		assert.ok(document.querySelector('[data-right-panel] [data-testid="live-transcript-list"]'));
+		await f.enter(true);
+		await f.enter();
+		assert.equal(f.panel().getSnapshot().active, "native-transcript");
+		await f.clickSelector('[aria-label="Close Transcript"]');
+		assert.deepEqual(f.layout().entries.map(e => e.id), [pluginIdentity]);
+		assert.ok(document.querySelector("[data-notes-input]"));
+		assert.equal(document.querySelector('[data-testid="live-transcript"]'), null);
+		f.assertReadOnly();
+	} finally { await f.close(); }
+});
+
 test("actual Chat restores a hidden older native dock beside a registered tab across retained Activity", async () => {
 	const storage = new Map<string, string>();
 	const f = await fixture(storage);
