@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2Icon, MicIcon } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Loader2Icon, MicIcon, SquareIcon } from "lucide-react";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { Hint } from "@/components/ui/hint";
 import { DICTATION_SAMPLE_RATE } from "@/src/core";
@@ -161,6 +161,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 	const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
 	const workletRef = useRef<AudioWorkletNode | null>(null);
 	const flushRef = useRef<(() => void) | null>(null);
+	const captureUnconfirmedRef = useRef(false);
 	const genRef = useRef(0);
 	const waitersRef = useRef<Array<{ resolve: () => void; reject: (error: unknown) => void }>>([]);
 	const appendFailureRef = useRef<{ error: unknown } | null>(null);
@@ -184,6 +185,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		controllerRef.current?.abort(); controllerRef.current = null;
 		sessionRef.current?.cancel(); sessionRef.current = null;
 		flushRef.current?.(); flushRef.current = null;
+		captureUnconfirmedRef.current = false;
 		stopMic();
 		workletRef.current?.disconnect(); workletRef.current = null;
 		const complete = (deliveryFailure?: { error: unknown }) => {
@@ -228,23 +230,24 @@ export function useDictation({ append, destination = "primary", disabled = false
 		const gen = genRef.current;
 		const session = sessionRef.current;
 		const worklet = workletRef.current;
-		stopMic();
 		// A pending permission/setup with no capture graph has no audio to keep.
 		if (!session || !worklet) { cleanup(); return; }
-		// Drain messages already posted by the worklet and its final short frame.
-		// Cancel releases the flush waiter too, but the generation is then stale.
-		const finish = () => {
+		// Drain the short final frame while the source is still live. Only an
+		// ACK confirms a complete capture, even if the provider closes first.
+		captureUnconfirmedRef.current = true;
+		const finish = (acknowledged: boolean) => {
+			clearTimeout(timer);
+			if (gen !== genRef.current || !flushRef.current) return;
 			flushRef.current = null;
-			if (gen !== genRef.current) return;
+			captureUnconfirmedRef.current = !acknowledged;
+			stopMic();
 			worklet.disconnect(); workletRef.current = null;
 			session.finish();
 		};
-		if (typeof worklet.port.postMessage !== "function") { finish(); return; }
-		const timer = setTimeout(() => {
-			if (gen === genRef.current) cleanup("", { error: new Error("Could not finish audio capture") });
-		}, 1000);
-		flushRef.current = () => { clearTimeout(timer); finish(); };
-		worklet.port.postMessage({ type: "flush" });
+		const timer = setTimeout(() => finish(false), 1000);
+		flushRef.current = () => finish(true);
+		try { worklet.port.postMessage({ type: "flush" }); }
+		catch { finish(false); }
 	}, [cleanup, setPhase, stopMic]);
 
 	const start = useCallback(async (destination?: DictationDestination) => {
@@ -269,7 +272,11 @@ export function useDictation({ append, destination = "primary", disabled = false
 			if (gen !== genRef.current) { session.cancel(); return; }
 			sessionRef.current = session;
 			void session.result.then(text => {
-				if (gen === genRef.current) cleanup(text);
+				if (gen !== genRef.current) return;
+				// Deliver salvaged speech, but refuse the waiting send or navigation.
+				cleanup(text, captureUnconfirmedRef.current
+					? { error: new Error("Audio capture did not finish. Review the draft before continuing.") }
+					: undefined);
 			}, error => {
 				if (gen === genRef.current) cleanup(error instanceof DictationTransportError ? error.transcript : "", { error });
 			});
@@ -347,11 +354,11 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 		const id = setInterval(() => setLevels(ring => [...ring.slice(1), rmsToMeter(levelRef.current)]), METER_TICK_MS);
 		return () => clearInterval(id);
 	}, [active, levelRef]);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (!active) return;
 		const el = meterRef.current;
 		if (!el) return;
-		const fit = () => setCellCount(Math.max(8, Math.min(METER_CELLS, Math.floor(el.clientWidth / 4))));
+		const fit = () => setCellCount(Math.max(1, Math.min(METER_CELLS, Math.floor(el.clientWidth / 4))));
 		fit();
 		const ro = new ResizeObserver(fit); ro.observe(el);
 		return () => ro.disconnect();
@@ -360,20 +367,29 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 		return <Hint label={error ?? "Dictate"} action={error ? undefined : "toggle-dictation"} side="top">
 			<button type="button" onClick={() => {
 				if (row) { clearError(); openSettings("keys", row); } else toggle();
-			}} disabled={disabled || blocked} aria-label={error ? `Dictation failed: ${error}` : "Start dictation"} data-testid="dictation-toggle"
+			}} disabled={disabled || blocked} aria-label={error ? `Dictation failed: ${error}` : "Dictate"}
+				data-testid="dictation-toggle" data-dictation-error={error ? "" : undefined}
 				className="flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-border/50 bg-card/50 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground @max-[5.5rem]/mic:w-7">
-				<MicIcon className="size-3.5 shrink-0" /><span className="max-w-full truncate @max-[5.5rem]/mic:hidden">{error ?? "Dictate"}</span>
+				<MicIcon aria-hidden className="size-3.5 shrink-0" />
+				<span className="lh-dictate-label max-w-full truncate @max-[5.5rem]/mic:hidden">
+					<span className={error ? "lh-dictate-error" : undefined}>{error ?? "Dictate"}</span>
+					{error && <span className="lh-dictate-retry hidden">Dictate</span>}
+				</span>
 			</button>
 		</Hint>;
 	}
 	return <div className="flex w-full min-w-0 items-center gap-2" data-testid="dictation-bar">
 		<Hint label="Stop dictation (Esc to cancel)" side="top">
 			<button type="button" onClick={toggle} disabled={phase === "stopping"} aria-label="Stop dictation" data-testid="dictation-toggle"
-				className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-destructive/10 px-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/20">
-				{phase === "stopping" ? <Loader2Icon className="size-3.5 animate-spin" /> : <MicIcon className="size-3.5" />}Stop
+				className="lh-dictation-stop flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-destructive/10 px-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/20">
+				{phase === "stopping" ? <Loader2Icon aria-hidden className="size-3.5 animate-spin" /> : <>
+					<MicIcon aria-hidden className="lh-dictation-stop-mic size-3.5" />
+					<SquareIcon aria-hidden className="lh-dictation-stop-square hidden size-3.5" fill="currentColor" />
+				</>}
+				<span className="lh-dictation-stop-label">Stop</span>
 			</button>
 		</Hint>
-		<span className="size-1.5 shrink-0 animate-pulse rounded-full bg-destructive" aria-hidden />
+		<span className="lh-dictation-recording-dot size-1.5 shrink-0 animate-pulse rounded-full bg-destructive" aria-hidden />
 		<div ref={meterRef} className="flex h-4 min-w-0 flex-1 items-center gap-[2px]" data-testid="dictation-meter">
 			{levels.slice(-cellCount).map((v, i) => <span key={i} className="min-w-0 flex-1 rounded-full bg-foreground/40" style={{ height: `${2 + Math.round(v * 14)}px` }} />)}
 		</div>

@@ -23,7 +23,13 @@ Choose **Strong**, **Cheap**, and **Vision** models in Settings. There are no fa
 
 Speed is saved for this session, clears on a model or connection change, and applies to foreground replies only. Fast and Ultrafast can use more allowance or credits; [account and workspace restrictions](https://learn.chatgpt.com/docs/agent-configuration/speed) apply. A refused request does not retry at another speed or fall back to API billing.
 
-Optional web search supports Tavily, Brave, Exa, Firecrawl, and hosted Ollama search; configure a key for the engine you want to use. Research can still fetch known URLs without a search key. Dictation has its own engine selection below.
+If a model search has no matches, use **Refresh** under the no-match message to explicitly check Pi for new models from supported, configured API-key providers. The same refresh is available under **Settings → Agent → Model catalog**. It does not run automatically.
+
+In the desktop setup dialog, a connected ChatGPT account can still have an unavailable model catalog. If setup reports that error, use **Retry** to reload the catalog once the connection recovers.
+
+For optional web search, add a key in **Settings → Providers → Search**. Under **Settings → Agent → Search engine**, Automatic uses the first configured service in this order: Tavily → Brave → Exa → Firecrawl → hosted Ollama → DeepSeek Search. Select a specific engine to use only that service. Research can still fetch known URLs without a search key.
+
+To use DeepSeek Search, enter a [DeepSeek API key](https://platform.deepseek.com/api_keys) in its Search row, even if you already configured a DeepSeek model. Queries go to DeepSeek, which [charges your account for each successful search with results](https://api-docs.deepseek.com/guides/search/#billing). The app's model usage totals do not include these search fees. Dictation has its own engine selection below.
 
 ## Start a session
 
@@ -34,6 +40,8 @@ Use the thinking fields to explain your reasoning, uncertainty, or reaction—no
 Choose **Practice** for problems rather than a lesson. Start from selected graph material or describe material directly. Submit your thinking as you work; the model's committed solution is revealed when the problem concludes. Use **Next problem** when ready to continue.
 
 Sessions are saved locally, including earlier messages when context is compacted. The [keyboard guide](keyboard.md) covers submission, focus, question controls, and cancellation.
+
+To save a readable transcript, right-click a teaching or practice session in the sidebar and choose **Export as Markdown**. The export includes recorded learner answers, thinking (including reading notes and practice working), offered and selected question options (and any written Other answer), self-reported confidence when available, and the correct options, explanations, or reference answers revealed after submission. Session and message times use the server's local time zone (your machine in the desktop app), with a numeric UTC offset and seconds precision. It does not include model reasoning, image attachments, or separate side-question conversations. Option letters and chosen or correct markers stay inline with ordinary text. They appear above labels that begin with a blank line, a pipe (`|`), or a Markdown block such as a code block, a table, or a footnote definition. They also appear above a label if adding the markers inline would turn its text into a table. Older sessions may not have all these fields. Review the transcript for private information before sharing it.
 
 ## Dictation
 
@@ -49,6 +57,14 @@ Choose an engine under **Settings → Providers → Dictation**. Existing Deepgr
 
 Use the microphone or **Mod+D** to start and stop. Review the text before sending. **Esc cancellation discards the pending transcript**; stop normally to keep it. Deepgram's language selector offers its supported regional choices and **Multilingual** recognition. OpenAI, Groq and custom servers receive a generic language hint (for example English rather than British English); **Automatic** sends no hint, and support depends on the model or server. Switching engines retains your saved language choice. Parakeet selects its language automatically. Engines other than Deepgram transcribe the recording after you stop, with a ten-minute recording limit. The selected engine is checked before capture starts. No recording silently falls back to another engine. If transcription fails during a send, the send stops and the error and existing draft remain; already finalized Deepgram words are kept.
 
+## Lesson history, notes and activity
+
+Use **Settings → Agent → Tools → Session tools** to control whether the main tutor can search saved sessions. Searches are read-only. Turning this off stops new searches, not use of excerpts already in the conversation.
+
+**Session Notes** is optional. Enable it in **Settings → Core plugins**, then choose **Open Notes** in a saved session. The Markdown note saves automatically and stays separate from the transcript.
+
+**Settings → Appearance → Show agent activity** reveals tool calls and agent thinking. By default the transcript keeps just lesson content and a temporary working cue. Turn on **Start expanded → Agent thinking** as well to inspect individual steps rather than grouped activity.
+
 ## Live voice
 
 Choose the provider for **Live** and speaking exercises in **Settings → Agent → Live Voice**. Connect OpenAI Codex under **Settings → Providers → Subscriptions** for the ChatGPT plan (the default), or add an OpenAI API key under **Providers** and choose **GPT Live 1.2**. The API bills separately, including silence and an initial 15 seconds credited toward each session's duration. [OpenAI's voice pricing](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live). A configured `LH_LIVE_ENDPOINT` overrides this choice.
@@ -59,7 +75,9 @@ Click **Live** in a session's bottom bar and use the adjacent menu to choose a v
 
 In the desktop app, use the paperclip's **Files** or **Folder** choice, or drag files/folders into the content area, to insert their local paths. Files supports any file type and multiple selections; Folder attaches one directory path, including an empty folder, without expanding or reading its contents. Newly picked or dropped known folders get a trailing directory separator so their Folder icon survives saved messages and reloads; files stay unchanged. Older unmarked paths are not retrospectively classified. The agent can then locate/read supported content on the machine running LearnHarness under the existing file-access guards; attaching a path does not grant permissions. This is **not an upload**: originals stay where they are. Ordinary browsers cannot expose these local paths through the picker or drag-and-drop; you can paste a full path instead.
 
-The teacher can show a local raster image or request an annotated visual based on it. It can also annotate a figure on a page of a local PDF, such as a diagram on a lecture slide: the visual maker crops the figure from that page itself, so you don't have to screenshot it. Displayed/annotated pictures are saved as session-owned snapshots, so those saved results no longer depend on the original file. This does not snapshot every file attachment. Offline regression tests cover snapshot/payload behavior, not the quality of model-generated annotations.
+When the teacher reads an image, open its **READ** trace to see a small preview once the result is saved. Click the preview to open the same full-size viewer used for pasted images. After clicking the READ trace, with its summary focused, use Down and Up to move between the summary and previews, then Enter or Space to open a focused preview. Close the viewer with **Esc** or its X. This works in older chats that already have stored image attachments, even if the original files have moved.
+
+The teacher can also show a local raster image inline or request an annotated visual based on it. It can also annotate a figure on a page of a local PDF, such as a diagram on a lecture slide: the visual maker crops the figure from that page itself, so you don't have to screenshot it. Displayed/annotated pictures are saved as session-owned snapshots, so those saved results no longer depend on the original file. This does not snapshot every file attachment. Offline regression tests cover snapshot/payload behavior, not the quality of model-generated annotations.
 
 File tools are read-only but have broad filesystem access under the server's user; they are not confined to a selected folder. The sensitive-path guard blocks known credential/private locations, not all sensitive content. Review what you make available: file content read by an agent may be sent to its configured model provider. See [file-access boundaries](architecture.md#file-access-and-external-services).
 

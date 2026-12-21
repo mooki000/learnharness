@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { ActivitySection, formatElapsed, toBlobs, type ActivityFeed, type FeedExtraction } from "../components/activity-dock.tsx";
 import { formatTokens, formatUsd } from "../components/usage-format.ts";
 import { jobCost } from "../src/server/pricing.ts";
@@ -100,7 +101,10 @@ describe("activity dock pure layer", () => {
 			},
 		});
 		const blob = toBlobs({ jobs: [priced], extractions: [] })[0]!;
-		assert.ok(typeof priced.costUsd === "number" && priced.costUsd > 0);
+		// Pi-normalized fresh input is priced directly, never reduced by reads.
+		const rates = getBuiltinModel("openrouter", "z-ai/glm-5.3-flash").cost;
+		const expected = (10_000 * rates.input + 1_000 * rates.output + 5_000 * rates.cacheRead) / 1_000_000;
+		assert.ok(typeof priced.costUsd === "number" && Math.abs(priced.costUsd - expected) < 1e-12);
 		assert.equal(blob.cost, priced.costUsd);
 		const missingProjection = toBlobs({ jobs: [{ ...priced, costUsd: undefined }], extractions: [] })[0]!;
 		assert.equal(missingProjection.cost, null, "the browser must not invent a fallback price");
@@ -113,7 +117,7 @@ describe("activity dock pure layer", () => {
 			status: "error",
 			activity: "failed",
 			// the runner composes the envelope's error verbatim (invariant tail)
-			error: "No OpenRouter key is set — add one in Settings → Keys",
+			error: "No OpenRouter key is set — add one in Settings → Providers",
 		});
 		const blob = toBlobs({ jobs: [refused], extractions: [] })[0]!;
 		assert.equal(blob.activity, "needs a provider key");

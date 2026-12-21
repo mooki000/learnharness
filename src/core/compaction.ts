@@ -40,6 +40,8 @@ import { COMPACTED_HISTORY_HEADER } from "./contracts/chat.ts";
 import type { LhMessage, LhMarkerMessage } from "./native-messages.ts";
 import type { ArchiveRef } from "./archive.ts";
 import { newMessageId } from "./native-messages.ts";
+import { ANTIGRAVITY_PROVIDER } from "./contracts/antigravity.ts";
+import { antigravityContextUsed } from "./context-usage.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model, ToolResultMessage, SystemMessage } from "@earendil-works/pi-ai";
 
@@ -133,6 +135,11 @@ export function estimateMessageTokens(message: LhMessage | AgentMessage, model?:
 		}
 	} else {
 		chars += textCharsOfContent(content);
+		// An anchored estimate sees the record, not the wire blocks. The wire
+		// projection moves plugin background into content and removes lhContext.
+		if ((message.role === "user" || message.role === "toolResult") && "lhContext" in message) {
+			chars += message.lhContext?.length ?? 0;
+		}
 		if (message.role === "system") {
 			const system = message as SystemMessage;
 			for (const section of Object.values(system.sections ?? {})) chars += section?.length ?? 0;
@@ -167,17 +174,26 @@ function textCharsOfContent(content: unknown): number {
  * null. */
 export function lastAssistantUsageIndex(
 	messages: readonly (LhMessage | AgentMessage)[],
+	requestProvider?: string,
 ): number | null {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i]!;
 		if ((m as { role?: string }).role === "custom" && (m as LhMarkerMessage).customType === "compaction") return null;
 		if ((m as { role?: string }).role !== "assistant") continue;
-		const a = m as AssistantMessage & { stopReason?: string };
+		const a = m as AssistantMessage & Pick<LhMessage, "cliContextUsed">;
 		if (a.stopReason === "aborted" || a.stopReason === "error") continue;
-		if (calculateContextTokens((a.usage ?? {}) as Parameters<typeof calculateContextTokens>[0]) === 0) continue;
+		if (assistantContextTokens(a, requestProvider) === 0) continue;
 		return i;
 	}
 	return null;
+}
+
+function assistantContextTokens(message: AssistantMessage & Pick<LhMessage, "cliContextUsed">, requestProvider?: string): number {
+	// Native occupancy describes ACP's own history, not another request's
+	// replay. All other routes use the original usage-bucket estimator.
+	return requestProvider === ANTIGRAVITY_PROVIDER && message.provider === ANTIGRAVITY_PROVIDER
+		? antigravityContextUsed(message) ?? 0
+		: calculateContextTokens(message.usage ?? {});
 }
 
 export interface ContextTokenEstimate {
@@ -202,14 +218,14 @@ export function estimateContextTokens(
 	messages: readonly (LhMessage | AgentMessage)[],
 	model?: Model<Api>,
 ): ContextTokenEstimate {
-	const anchor = lastAssistantUsageIndex(messages);
+	const anchor = lastAssistantUsageIndex(messages, model?.provider);
 	if (anchor === null) {
 		let trailing = 0;
 		for (const m of messages) trailing += estimateMessageTokens(m, model);
 		return { tokens: trailing, usageTokens: 0, trailingTokens: trailing, lastUsageIndex: null };
 	}
-	const anchored = messages[anchor]! as AssistantMessage;
-	const usageTokens = calculateContextTokens(anchored.usage as Parameters<typeof calculateContextTokens>[0]);
+	const anchored = messages[anchor]! as AssistantMessage & Pick<LhMessage, "cliContextUsed">;
+	const usageTokens = assistantContextTokens(anchored, model?.provider);
 	let trailing = 0;
 	for (let i = anchor + 1; i < messages.length; i++) trailing += estimateMessageTokens(messages[i]!, model);
 	return { tokens: usageTokens + trailing, usageTokens, trailingTokens: trailing, lastUsageIndex: anchor };
@@ -224,9 +240,18 @@ export function estimateTokens(messages: readonly (LhMessage | AgentMessage)[], 
 
 // ─── the cut walk ────────────────────────────────────────────────────────────
 
+/** Ignore incomplete generations when choosing and sizing a new cut.
+ * Pi's provider conversion skips them, and Retry can omit eligible errors
+ * from its temporary prefix. This does not change any provider's replay. */
+function isFailedAssistant(message: LhMessage): boolean {
+	return message.role === "assistant" && (message.stopReason === "error" || message.stopReason === "aborted");
+}
+
 /** Model-visible entry adapter for the local Pi 1.4.0 cutoff port.
  * Compaction entries are boundaries, not ordinary cut candidates; UI-only
- * markers have no context, just like native metadata entries. */
+ * markers have no context, just like native metadata entries.
+ * Failed/aborted assistants remain non-null here so the backward metadata
+ * sweep stops before walking onto them. */
 function cutMessage(message: LhMessage): LhMessage | null {
 	if (message.role !== "custom") return message;
 	if (["compaction", "plan-block", "problem-dismissed"].includes(message.customType)) return null;
@@ -249,14 +274,15 @@ export function compactionCutIndex(messages: readonly LhMessage[], keepRecentTok
 	const points: number[] = [];
 	for (let i = start; i < messages.length; i++) {
 		const message = cutMessage(messages[i]!);
-		if (message && (message.role === "user" || message.role === "assistant" || message.role === "custom")) points.push(i);
+		if (message && !isFailedAssistant(message) && (message.role === "user" || message.role === "assistant" || message.role === "custom")) points.push(i);
 	}
 	if (!points.length) return start;
 	let cut = points[0]!;
 	let accumulated = 0;
 	for (let i = messages.length - 1; i >= start; i--) {
 		const message = cutMessage(messages[i]!);
-		const tokens = message ? estimateMessageTokens(message, model) : 0;
+		if (!message || isFailedAssistant(message)) continue;
+		const tokens = estimateMessageTokens(message, model);
 		if (tokens === 0) continue;
 		accumulated += tokens;
 		if (accumulated >= keepRecentTokens) {
@@ -322,8 +348,8 @@ export function activeCompactionOf(messages: readonly LhMessage[]): (LhMarkerMes
 		if ((m as { role?: string }).role !== "custom") continue;
 		const marker = m as LhMarkerMessage;
 		if (marker.customType === "compaction") {
-			const details = marker.details as Partial<CompactionDetails>;
-			if (typeof details.firstKeptMessageId === "string") {
+			const details = marker.details as Partial<CompactionDetails> | null | undefined;
+			if (typeof details?.firstKeptMessageId === "string") {
 				return marker as LhMarkerMessage & { details: CompactionDetails };
 			}
 		}

@@ -53,8 +53,11 @@ describe("bundled OpenRouter free catalog (offline, no live discovery)", { concu
 	}
 	it("removed/unknown native models remain unpriced and unresolvable, never aliased to a paid fallback", () => {
 		for (const id of [
-			"openai/gpt-3.5-turbo", "xingchen-agi/xing4.0-29b-a4b:free", "removed/no-such-model",
-			"recursive/flint-v1.0:free", "baidu/ernie-5.5-flash-preview:free",
+			"openai/gpt-3.5-turbo",
+			"xingchen-agi/xing4.0-29b-a4b:free",
+			"recursive/flint-v1.0:free",
+			"baidu/ernie-5.5-flash-preview:free",
+			"removed/no-such-model",
 		]) {
 			assert.equal(callCost({ inputTokens: 1, outputTokens: 1 }, `openrouter:${id}`), null);
 			assert.throws(() => piEngineForSpec({ provider: "openrouter", id }), /catalog has no model/);

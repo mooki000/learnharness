@@ -131,53 +131,66 @@ for (const p of NATIVE_SUBSCRIPTIONS) test(`${p.providerId}: every SDK transport
 		if (previousFlag === undefined) delete process.env.LH_BACKGROUND_CAPTURE; else process.env.LH_BACKGROUND_CAPTURE = previousFlag;
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
-	const apis = new Set<string>();
-	for (const native of piModels().getModels(p.providerId)) {
-		if (apis.has(native.api)) continue; apis.add(native.api);
+	const models = piModels().getModels(p.providerId);
+	for (const api of new Set(models.map((model) => model.api))) {
+		// Use a known beta-bearing model for Anthropic rather than relying on catalog order.
+		const native = models.find((model) => model.api === api && (api !== "anthropic-messages" || model.id === "claude-fable-5.1")) ?? models.find(model => model.api === api);
+		assert.ok(native, `Missing test model for ${p.providerId}/${api}`);
 		const engine = piEngineForSpec({ provider: p.logicalId, id: native.id }, false);
-		let requests = 0, payloadObserved = false;
-		let actualBody: unknown;
-		let betaHeader: string[] = [];
+		let requests = 0, adapterProvider: string | undefined;
+		const wire: { request?: Request; body?: { model?: unknown } } = {};
 		const runId = `${p.providerId}-${native.api}`;
 		const capture = createBackgroundCapture({ role: "researcher", runId })!;
 		const result = await backgroundCaptureStream(engine.streamFn, capture)(engine.model, context, {
 			...(p.providerId === "anthropic" ? { sessionId: "claude-replay-fixture" } : {}),
-			onPayload: (raw, selected) => { payloadObserved = true; assert.equal(selected.provider, p.providerId); return { ...raw as object, model: "caller-cannot-replace-selected" }; },
+			onPayload: (raw, selected) => { adapterProvider = selected.provider; return { ...raw as object, model: "caller-cannot-replace-selected" }; },
 			fetch: async (input, init) => {
-				requests++; const request = new Request(input, init);
-				const rawBytes = new Uint8Array(await request.arrayBuffer());
-				const decoded = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(rawBytes).toString("utf8") : Buffer.from(rawBytes).toString("utf8");
-				const body = JSON.parse(decoded); actualBody = body;
-				betaHeader = request.headers.get("anthropic-beta")?.split(/,\s*/) ?? [];
-				const expectedBearer = p.providerId === "anthropic" ? "sk-ant-oat01-fixture-oauth-only" : p.providerId === "openai-codex" ? CODEX_JWT : "fixture-oauth-only";
-				assert.equal(request.headers.get("authorization"), `Bearer ${expectedBearer}`);
-				assert.equal(body.model, native.id);
-				if (p.providerId === "github-copilot") { assert.equal(new URL(request.url).origin, "https://api.business.githubcopilot.com"); assert.equal(request.headers.get("x-fixture-auth"), "native-retained"); }
-				else if (p.providerId === "anthropic") {
-					assert.equal(new URL(request.url).origin, "https://api.anthropic.com");
-					assert.equal(request.headers.get("x-api-key"), null, "the subscription must never ride the API-key header");
-					assert.match(request.headers.get("anthropic-beta") ?? "", /oauth-2025-04-20/);
-					assert.equal("thread" in body, false, "rotating OAuth credentials keep full replay, never server-side threads");
-				}
-				else if (p.providerId === "openai-codex") {
-					assert.equal(new URL(request.url).origin, "https://chatgpt.com");
-					assert.equal(request.headers.get("chatgpt-account-id"), "acct_fixture");
-				}
-				else assert.equal(new URL(request.url).origin, "https://api.x.ai");
+				requests++;
+				wire.request = new Request(input, init);
+				wire.body = wire.request.headers.get("content-encoding") === "zstd"
+					? JSON.parse(zstdDecompressSync(new Uint8Array(await wire.request.arrayBuffer())).toString("utf8"))
+					: await wire.request.json();
 				return new Response('{"error":{"message":"private-fixture-provider-detail"}}', { status: 401, headers: { "content-type": "application/json" } });
 			},
 		}).result();
-		assert(payloadObserved); assert.equal(requests, 1); assert.equal(result.provider, p.logicalId); assert.equal(result.stopReason, "error");
+		// Assertions belong outside the adapter: it sanitizes transport errors,
+		// so a thrown assertion inside fetch could masquerade as the expected 401.
+		assert.equal(adapterProvider, p.providerId);
+		assert.equal(requests, 1);
+		assert.ok(wire.request);
+		const bearer = p.providerId === "anthropic" ? "sk-ant-oat01-fixture-oauth-only" : p.providerId === "openai-codex" ? CODEX_JWT : "fixture-oauth-only";
+		assert.equal(wire.request.headers.get("authorization"), `Bearer ${bearer}`);
+		assert.equal(wire.body?.model, native.id);
+		if (p.providerId === "github-copilot") {
+			assert.equal(new URL(wire.request.url).origin, "https://api.business.githubcopilot.com");
+			assert.equal(wire.request.headers.get("x-fixture-auth"), "native-retained");
+		} else if (p.providerId === "anthropic") {
+			assert.equal(new URL(wire.request.url).origin, "https://api.anthropic.com");
+			assert.equal(wire.request.headers.get("x-api-key"), null);
+			assert.match(wire.request.headers.get("anthropic-beta") ?? "", /oauth-2025-04-20/);
+			assert.equal("thread" in wire.body, false, "rotating OAuth credentials keep full replay");
+		} else if (p.providerId === "openai-codex") {
+			assert.equal(new URL(wire.request.url).origin, "https://chatgpt.com");
+			assert.equal(wire.request.headers.get("chatgpt-account-id"), "acct_fixture");
+		} else assert.equal(new URL(wire.request.url).origin, "https://api.x.ai");
+		assert.equal(result.provider, p.logicalId); assert.equal(result.stopReason, "error");
 		assert(!result.errorMessage?.includes("private-fixture-provider-detail")); assert(result.errorMessage?.includes("No API-key fallback"));
 		capture.reply(result); capture.finish();
 		const record = JSON.parse(fs.readFileSync(path.join(dir, `researcher-${runId}.json`), "utf8"));
-		// The Anthropic transport moves betas to a header, including on Copilot.
-		const recorded = record.request.payload;
-		if (native.api === "anthropic-messages" && recorded.betas) {
-			for (const beta of recorded.betas) assert.ok(betaHeader.includes(beta), `missing anthropic-beta: ${beta}`);
-			delete recorded.betas;
+		const payload = record.request.payload;
+		assert.equal(payload.model, native.id, "capture sees the enforced selection, not the caller replacement");
+		if (api === "anthropic-messages") {
+			// pi-ai 1.10.0 puts Anthropic beta flags on params (observed by onPayload) when
+			// compat.supportsMidConvoEffort is true; @anthropic-ai/sdk lifts `betas` out of
+			// the HTTP JSON body into the `anthropic-beta` header.
+			const { betas, ...body } = payload;
+			const sent = wire.request.headers.get("anthropic-beta")?.split(/,\s*/) ?? [];
+			for (const beta of betas ?? []) assert.ok(sent.includes(beta), `missing anthropic-beta: ${beta}`);
+			if (native.id === "claude-fable-5.1") assert.ok(sent.includes("mid-conversation-output-config-2026-07-01") && sent.includes("thinking-binding-controls-2026-08-01"));
+			assert.deepEqual(wire.body, body);
+		} else {
+			assert.deepEqual(wire.body, payload);
 		}
-		assert.deepEqual(recorded, actualBody, "Observe after the selected model is enforced, not the caller replacement");
 		assert.equal(record.request.model.provider, p.logicalId);
 		assert(!JSON.stringify(record).includes("fixture-oauth-only"));
 		assert(!JSON.stringify(record).includes("native-retained"));

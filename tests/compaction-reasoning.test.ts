@@ -91,6 +91,16 @@ describe("reasoning-aware compaction estimates", () => {
 		assert.ok(!projected.some((m) => "id" in m && m.id === "old-1"));
 	});
 
+	it("counts plugin background exactly once on both learner inputs and answers after a usage anchor", () => {
+		const tail: LhMessage[] = [
+			{ id: "answer", role: "toolResult", toolCallId: "q", toolName: "quiz", isError: false, timestamp: 2,
+				content: [{ type: "text", text: "abcd" }], lhContext: "x".repeat(4_000) },
+			{ id: "learner", role: "user", content: "efgh", lhContext: "y".repeat(4_000), timestamp: 3 },
+		];
+		assert.equal(estimateContextTokens([signed("anchor"), ...tail], model).trailingTokens, 2_002);
+		assert.equal(estimateTokens(toLlmMessages(tail), model), 2_002);
+	});
+
 	it("counts retained reasoning when a compaction invalidates the provider usage anchor", () => {
 		const kept = signed("kept", 8_000);
 		const marker = newCompactionMarker("Earlier work", {

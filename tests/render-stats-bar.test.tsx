@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { StatsBar, formatContextMeasurement } from "../components/stats-bar.tsx";
 import { sessionCost } from "../src/server/pricing.ts";
-import { catalogLimits } from "../components/model-picker.tsx";
+import { ComposerModelDisplay, catalogLimits } from "../components/model-picker.tsx";
 import type { ModelCatalogEntry, ModelCatalogResponse } from "../src/core/contracts.ts";
 import { prettyModel } from "../components/usage-format.ts";
 import type { ChatSettings, TurnUsage } from "../src/core/contracts.ts";
@@ -65,10 +65,22 @@ describe("stats bar", () => {
 		assert.match(html, /data-testid="stats-model"[^>]*>\s*<span[^>]*>—<\/span>/);
 	});
 
-	it("an unpriced turn still has a context reading", () => {
+	it("paints the server's model and level without treating a display seed as a live speed selection", () => {
+		const seed: ChatSettings = { model: { provider: "openai-codex-subscription", id: "gpt-6.3-astra" }, thinkingLevel: "high" };
 		const html = renderToStaticMarkup(
-			<StatsBar turns={[turn({ model: "nope/unknown" })]} contextTokens={11_000} pricing={sessionCost({ turns: [turn({ model: "nope/unknown" })] })} />,
+			<ComposerModelDisplay seed={seed}><StatsBar chatId="fixture" turns={[]} /></ComposerModelDisplay>,
 		);
+		assert.match(html, /data-testid="stats-model"[^>]*>\s*<span[^>]*>gpt-6\.3-astra<\/span>/);
+		assert.match(html, /data-testid="stats-thinking"[^>]*>\s*<span[^>]*>high<\/span>/);
+		assert.doesNotMatch(html, /data-testid="codex-fast"/);
+	});
+
+	it("retired models keep an honest context reading, not a former free rate", () => {
+		const turns = [turn({ model: "openrouter:recursive/flint-v1.0:free" })];
+		const pricing = sessionCost({ turns });
+		assert.equal(pricing.unpriced, 1);
+		const html = renderToStaticMarkup(<StatsBar turns={turns} contextTokens={11_000} pricing={pricing} />);
+		assert.doesNotMatch(html, /stats-cost|\$/);
 		// unknown model: no catalog limit exists, but the footprint is
 		// still an honest reading — usage-only (never "—" theater over
 		// real data, never a fake window)

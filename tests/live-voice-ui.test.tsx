@@ -1,9 +1,13 @@
-import React from "react";
+import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { createRoot } from "react-dom/client";
+import { parseHTML } from "linkedom";
+import { installModalDom } from "./modal-dom.ts";
+import { MenuPortalHost } from "../components/menu-shell.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { LiveCaptionStrip, LiveVoiceBar, formatLiveTranscriptText, type LiveVoiceController } from "../components/live-voice.tsx";
 import { StatsBar } from "../components/stats-bar.tsx";
@@ -43,6 +47,52 @@ test("Live identifies API billing and the Japanese voice before and during conne
 	assert.doesNotMatch(connecting, /Codex/);
 	for (const id of ["sol", "harema", "shida", "marin", "cedar"]) assert.ok(isLiveVoice(id));
 	for (const id of ["Harema", "invalid", null, 1]) assert.equal(isLiveVoice(id), false);
+});
+
+test("the voice menu escapes the clipped mic lane; its options, Escape and outside dismissal still work", async () => {
+	const dom = parseHTML('<html><body><div id="session"><div id="lane" style="overflow:clip"></div></div></body></html>');
+	const globals = { window: dom.window, document: dom.document, Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true };
+	const saved = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+	Object.assign(globalThis, globals);
+	const restore = installModalDom(dom);
+	const session = dom.document.getElementById("session")!;
+	const root = createRoot(dom.document.getElementById("lane")!);
+	const selected: string[] = [];
+	const live = mockLive({ active: false, phase: "idle", setVoice: value => selected.push(value) });
+	const menu = () => session.querySelector<HTMLElement>('[data-testid="live-voice-menu"]');
+	try {
+		await act(async () => root.render(<InteractionLayersProvider>
+			<MenuPortalHost.Provider value={{ current: session }}><LiveVoiceBar live={live} /></MenuPortalHost.Provider>
+		</InteractionLayersProvider>));
+		const trigger = session.querySelector<HTMLButtonElement>('[data-testid="live-voice-picker"]')!;
+		await act(async () => trigger.click());
+		assert.equal(menu()?.parentElement, session);
+		assert.equal(trigger.getAttribute("aria-expanded"), "true");
+		const choice = [...menu()!.querySelectorAll("button")].find(button => button.textContent === "Breeze")!;
+		await act(async () => choice.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true })));
+		assert.ok(choice.isConnected);
+		await act(async () => choice.click());
+		assert.deepEqual(selected, ["breeze"]);
+		assert.equal(menu(), null);
+
+		await act(async () => trigger.click());
+		const escape = Object.assign(new dom.window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" });
+		await act(async () => menu()!.dispatchEvent(escape));
+		assert.equal(menu(), null);
+		assert.equal(document.activeElement, trigger);
+		await act(async () => trigger.click());
+		await act(async () => session.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true })));
+		assert.equal(menu(), null);
+		assert.equal(trigger.getAttribute("aria-expanded"), "false");
+		assert.deepEqual(selected, ["breeze"]);
+	} finally {
+		await act(async () => root.unmount());
+		restore();
+		for (const [key, descriptor] of saved) {
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else Reflect.deleteProperty(globalThis, key);
+		}
+	}
 });
 
 test("LiveCaptionStrip renders scrollable voice transcript history during and after a call", () => {

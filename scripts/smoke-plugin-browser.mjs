@@ -1608,7 +1608,14 @@ export async function verifyPluginBrowser(url, options = {}) {
 		evidence.assertions.push("Disabling the plugin leaves its unanswered check pending with readable host fallback and no payload trace/editor/automatic cancellation; explicit Dismiss writes a native cancellation for the exact occurrence with zero teacher continuation and no fabricated learner result");
 		await health();
 		await screenshot("question-dismissed");
+		// Disabled plugins fall back to a raw tool card only in detailed activity.
+		const detail = await fetch(base + "/api/settings/appearance", {
+			method: "PUT", headers: { ...options.headers, origin: base, "content-type": "application/json" },
+			body: JSON.stringify({ showAgentActivity: true, expandByDefault: { agentThinking: true } }),
+		});
+		assert.equal(detail.status, 200);
 		await openTranscript();
+		await page.reload({ waitUntil: "domcontentloaded" });
 		await page.waitForSelector('[data-testid="tool-call-card"][data-tool="native_smoke_echo"]');
 		assert.equal(await page.$$eval("[data-smoke-fence], [data-smoke-tool], [data-smoke-background]", nodes => nodes.length), 0);
 		assert.equal(await page.$$eval('[data-testid="tool-call-card"][data-tool="native_smoke_echo"]', nodes => nodes.length), 1, "Original native call must remain readable with its renderer disabled");

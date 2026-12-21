@@ -35,7 +35,15 @@ class AudioGraph {
 	audioWorklet = { addModule: async () => {} };
 	createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
 }
-class Worklet { port = {}; connect() {} disconnect() {} }
+class Worklet {
+	port = {
+		onmessage: (_event: { data: { type: string } }) => {},
+		postMessage: ({ type }: { type: string }) => {
+			if (type === "flush") this.port.onmessage({ data: { type: "flushed" } });
+		},
+	};
+	connect() {} disconnect() {}
+}
 let dispose: (() => Promise<void>) | undefined;
 let restore: (() => void) | undefined;
 let releaseFocus: (() => void)[] = [];

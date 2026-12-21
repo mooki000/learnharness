@@ -79,7 +79,8 @@ describe("computeMenuPlacement — cap + position", () => {
 		const p = computeMenuPlacement({ left: 138, right: 332, top: 782, bottom: 807 }, phone, 382, "up", "right", 344);
 		assert.equal(p.side, "up");
 		assert.equal(p.style.bottom, 8);
-		assert.equal(p.style.right, 8);
+		assert.equal(p.style.left, 8);
+		assert.equal(p.style.maxWidth, phone.width - 16, "both viewport edges stay clear");
 	});
 
 	it("moves a left-aligned settings menu inward rather than clipping the right side", () => {

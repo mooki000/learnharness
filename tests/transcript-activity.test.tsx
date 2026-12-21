@@ -3,7 +3,9 @@ import test from "node:test";
 import React, { act } from "react";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import { Chat } from "../components/chat.tsx";
-import { AssistantParts } from "../components/assistant-parts.tsx";
+import { visitAssistantParts } from "../components/assistant-parts.tsx";
+import { JobsContext } from "../components/jobs-context.ts";
+import { usePlugins } from "../components/plugins.tsx";
 import { ToolPartRenderer } from "../components/plugin-renderers.tsx";
 import { applyExpandByDefault, toggleAllDisclosures } from "../components/disclosure-store.ts";
 import { AppearanceProvider, useAppearance } from "../components/settings/appearance.tsx";
@@ -28,7 +30,26 @@ const toggles = '[data-testid="transcript-activity-toggle"]';
 const cards = '[data-testid="tool-call-card"]';
 const spinner = '[data-testid="braille-spinner"]';
 
-const hiddenChrome = `${toggles}, ${cards}, [data-testid="live-tool-card"], [data-testid="tool-retry"], [data-slot="separator"]`;
+const hiddenChrome = `${toggles}, ${cards}, [data-testid="live-tool-card"], [data-testid="tool-retry"]`;
+
+function installOverlayObserver() {
+	const previous = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+	Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: class { observe() {} unobserve() {} disconnect() {} } });
+	return () => { if (previous) Object.defineProperty(globalThis, "ResizeObserver", previous); else Reflect.deleteProperty(globalThis, "ResizeObserver"); };
+}
+
+function AssistantParts(props: Omit<Parameters<typeof visitAssistantParts>[0], "renderers" | "jobs" | "renderWork" | "renderPart" | "detailed"> & {
+	renderPart: (part: LhViewPart, index: number) => React.ReactNode;
+}) {
+	const rows: React.ReactNode[] = [];
+	const { snapshot } = usePlugins();
+	visitAssistantParts({
+		...props, detailed: false, renderers: snapshot.toolRenderers, jobs: React.useContext(JobsContext),
+		renderPart: (part, index) => rows.push(props.renderPart(part, index)),
+		renderWork: (node, i) => rows.push(<React.Fragment key={i}>{node}</React.Fragment>),
+	});
+	return rows;
+}
 
 async function mountLesson(messages: LhMessage[]) {
 	let onAppearanceChange!: (settings: AppearanceSettings | undefined) => void;
@@ -104,7 +125,7 @@ for (const enabled of [false, true]) test(`${enabled ? "Opt-in" : "Quiet"} pictu
 		assert.match(root.querySelector('#message-explanation[data-source-message-id="explanation"]')!.textContent!, /Here is the explanation/);
 		assert.match(root.querySelector('[data-testid="your-thinking"]')!.textContent!, /I saw the clue/);
 		assert.deepEqual([...root.querySelectorAll('[data-testid="phase-divider-teach"], [data-testid="answered-card"], [data-side-segment-id], #message-response')]
-			.map(el => el.getAttribute("data-side-segment-id") ?? el.getAttribute("data-testid") ?? el.id), ["phase-divider-teach", "answered-card", "probe", "message-response", "response"]);
+			.map(el => el.getAttribute("data-side-segment-id") ?? el.getAttribute("data-testid") ?? el.id), ["probe", "phase-divider-teach", "answered-card", "message-response", "response"]);
 		assert.deepEqual(messages, before);
 		if (!enabled) {
 			assert.equal(root.querySelector(`${hiddenChrome}, ${spinner}`), null);
@@ -119,7 +140,7 @@ for (const enabled of [false, true]) test(`${enabled ? "Opt-in" : "Quiet"} pictu
 		assert.equal(root.querySelector(`${cards}, ${spinner}`), null);
 		assert.doesNotMatch(root.textContent!, /jp_stock|Choose the next scene/);
 		assert.match(root.textContent!, /AGENT’S THINKING/);
-		assert.ok(root.querySelector('[data-slot="separator"]'));
+		assert.equal(root.querySelector('[data-testid="transcript-prose-rule"]'), null, "the named teaching cut owns the prose seam");
 		await fixture.click(toggle);
 		assert.deepEqual([...root.querySelectorAll(cards)].map(node => node.getAttribute("data-tool")), [...lookups, next, last].map(tool => tool.name));
 		assert.match(root.textContent!, /picture-3.*Found picture-3/s);
@@ -200,12 +221,12 @@ test("phase and side seams between traces keep their indices; dispatch and prote
 	const view = (showAgentActivity: boolean) => <AssistantParts parts={parts} streaming showAgentActivity={showAgentActivity}
 		teachStep={1} sideEntries={new Map([[3, "before"]])}
 		renderPart={(part, i) => part.type === "step-start" ? <hr key={i} data-step={i} /> : <ToolPartRenderer key={i} part={part} showAgentActivity={showAgentActivity} />} />;
-	const fixture = await mountPluginChrome({ activate() {} }, view(true));
+	const fixture = await mountPluginChrome({ activate() {} }, view(true), { prepareDom: installOverlayObserver });
 	try {
 		const doc = fixture.document;
-		assert.deepEqual([...doc.querySelectorAll(`${toggles}, [data-step], [data-testid="dispatch-card"]`)]
+		assert.deepEqual([...doc.querySelectorAll(`${toggles}, [data-step], [data-testid="dispatch-unavailable"]`)]
 			.map(el => el.getAttribute("data-step") ?? el.getAttribute("data-testid")),
-			["transcript-activity-toggle", "1", "transcript-activity-toggle", "3", "transcript-activity-toggle", "dispatch-card"]);
+			["transcript-activity-toggle", "1", "transcript-activity-toggle", "3", "transcript-activity-toggle", "dispatch-unavailable"]);
 		assert.equal(doc.querySelector(`${toggles} ${spinner}`), null, "work before visible content is no longer the live tail");
 		assert.match(doc.body.textContent!, /Question unavailable/);
 		for (const button of doc.querySelectorAll<HTMLButtonElement>(toggles)) await fixture.click(button);
@@ -213,7 +234,7 @@ test("phase and side seams between traces keep their indices; dispatch and prote
 		await fixture.render(view(false));
 		assert.equal(doc.querySelector(toggles), null);
 		assert.deepEqual([...doc.querySelectorAll("[data-step]")].map(el => el.getAttribute("data-step")), ["1", "3"]);
-		assert.ok(doc.querySelector('[data-testid="dispatch-card"]'));
+		assert.match(doc.querySelector('[data-testid="dispatch-unavailable"]')!.textContent!, /Status unavailable/);
 		assert.match(doc.body.textContent!, /Question unavailable/);
 		assert.doesNotMatch(doc.body.textContent!, /private question/);
 	} finally { await fixture.close(); }
@@ -271,7 +292,7 @@ test("one disclosure survives live steps, reports failures, and never leaves an 
 	const first = call("one", "read", { path: "notes.txt" }), next = call("two", "other_lookup");
 	const initial = assistant("start", first);
 	const live: LiveTurnState = { inFlight: true, executions: new Map(), streamingIds: new Set(["start", "next"]) };
-	const fixture = await mountPluginChrome({ activate() {} }, activity([initial], live));
+	const fixture = await mountPluginChrome({ activate() {} }, activity([initial], live), { prepareDom: installOverlayObserver });
 	try {
 		const doc = fixture.document;
 		const toggle = doc.querySelector<HTMLButtonElement>(toggles)!;

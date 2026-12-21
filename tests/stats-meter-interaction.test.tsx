@@ -17,7 +17,7 @@ test("meter keeps its measured numerator across selected-model/catalog changes, 
 	const originalFetch = globalThis.fetch;
 	let selected = "a";
 	const catalog: ModelCatalogResponse = {
-		models: ["a", "b"].map((id, i) => ({ id, provider: "fixture", name: id, input: ["text"], reasoning: false, supportedLevels: ["off"], maxTokens: 1000, contextWindow: 100_000 * (i + 1), cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } })),
+		models: ["a", "b", "large"].map((id, i) => ({ id, provider: "fixture", name: id, input: ["text"], reasoning: false, supportedLevels: ["off"], maxTokens: 1000, contextWindow: id === "large" ? 1_000_000 : 100_000 * (i + 1), cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } })),
 		providers: [], defaults: null, slots: { strong: null, cheap: null, vision: null }, rolePins: {} as ModelCatalogResponse["rolePins"],
 	};
 	globalThis.fetch = async (input) => {
@@ -40,7 +40,7 @@ test("meter keeps its measured numerator across selected-model/catalog changes, 
 		await act(async () => root.render(<StatsBar chatId="fixture" turns={[turn]} contextTokens={null} pricing={pricing} />));
 		assert.equal(context(), "? / 200k");
 		const summary = host.querySelector<HTMLButtonElement>('[data-testid="stats-summary"]')!;
-		const cost = () => host.querySelector('[data-testid="stats-detail"] [data-testid="stats-cost"]')?.textContent;
+		const cost = () => document.querySelector('[data-testid="stats-detail"] [data-testid="stats-cost"]')?.textContent;
 		assert.equal(summary.textContent, "? / 200k");
 		await act(async () => summary.click());
 		assert.equal(cost(), "$0.0030");
@@ -54,6 +54,9 @@ test("meter keeps its measured numerator across selected-model/catalog changes, 
 		await act(async () => summary.click());
 		assert.equal(summary.textContent, "72k / 200k");
 		assert.equal(cost(), undefined);
+		selected = "large";
+		await act(async () => notifySettingsSaved("models"));
+		assert.equal(summary.textContent, "72k / 1M", "billing and provider names stay in the detail panel");
 	} finally {
 		await act(async () => root.unmount()); host.remove(); globalThis.fetch = originalFetch;
 	}

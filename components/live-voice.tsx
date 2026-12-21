@@ -14,8 +14,7 @@ import {
 	type LiveVoiceId,
 } from "@/src/core";
 import { Hint } from "@/components/ui/hint";
-import { usePopoverDismiss } from "@/components/popover-dismiss";
-import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
+import { MenuShell } from "@/components/menu-shell";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { useSettingsSaved } from "@/components/settings-signal";
 import { useServerEvent, useServerResync } from "@/components/server-events";
@@ -642,9 +641,7 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 	const { phase, active, paused, muted, voice, transcriptHistory, error, setVoice, start, stop, togglePause, toggleMute, clearError } = live;
 	const { open: openSettings } = useSettingsDialog();
 	const [menuOpen, setMenuOpen] = useState(false);
-	const anchorRef = useRef<HTMLDivElement>(null);
-	const panelRef = useRef<HTMLDivElement>(null);
-	const popupLayer = usePopoverDismiss(anchorRef, menuOpen && !active, () => setMenuOpen(false), { layerRootRef: panelRef });
+	const pickerRef = useRef<HTMLButtonElement>(null);
 	const provider = live.mode && PROVIDERS[live.mode];
 	const needsConnection = live.mode !== "endpoint" && error === provider?.notConnected;
 	const voiceLabel = live.voices.find((v) => v.value === voice)?.label ?? voice;
@@ -657,8 +654,7 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 		const idleHint = `${hint} · ${description}`;
 		return (
 			<div
-				ref={anchorRef}
-				className={`relative flex min-w-0 items-center ${error ? "max-w-[65%]" : "max-w-full shrink-0"}`}
+				className={`flex min-w-0 items-center ${error ? "max-w-[65%]" : "max-w-full shrink-0"}`}
 				data-testid="live-voice-idle"
 			>
 				<Hint label={idleHint} side="top">
@@ -684,6 +680,7 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 				<Hint label={`Voice: ${description}`} side="top">
 					<button
 						type="button"
+						ref={pickerRef}
 						disabled={disabled || !provider}
 						aria-label={`Choose live voice (${description})`}
 						aria-expanded={menuOpen}
@@ -695,11 +692,18 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 					</button>
 				</Hint>
 				{menuOpen && (
-					<div
-						ref={panelRef}
-						data-testid="live-voice-menu"
-						style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }}
-						className="absolute bottom-full right-0 mb-1.5 w-max min-w-36 max-w-[calc(100vw-1rem)] rounded-xl border bg-card p-1 text-xs shadow-xl"
+					<MenuShell
+						anchorRef={pickerRef}
+						testid="live-voice-menu"
+						preferredSide="up"
+						fitViewport
+						dismissOutside
+						onClose={(reason) => {
+							setMenuOpen(false);
+							if (reason === "escape") pickerRef.current?.focus({ preventScroll: true });
+							return "closed";
+						}}
+						menuClass="w-max min-w-36 rounded-xl border bg-card p-1 text-xs shadow-xl"
 					>
 						<div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
 							{provider?.label}
@@ -719,7 +723,7 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 								{option.value === voice && <CheckIcon className="size-3 text-muted-foreground" />}
 							</button>
 						))}
-					</div>
+					</MenuShell>
 				)}
 			</div>
 		);

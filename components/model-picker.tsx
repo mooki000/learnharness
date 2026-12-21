@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ZapIcon } from "lucide-react";
 import { codexSpeedsFor, isCodexSpeed, type ChatSettings, type ModelCatalogEntry, type ModelCatalogResponse, type ModelsSettings, type UserSettings } from "@/src/core";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -18,6 +18,29 @@ export { useModelCatalog } from "@/components/model-catalog";
 import { defaultOrderLevel, populateLevel, THINKING_LABEL } from "@/components/thinking-default";
 
 const SPEED_LABEL = { standard: "Standard", fast: "Fast", ultrafast: "Ultrafast" } as const;
+/** A server-read display seed, not the record which authorizes sends/picks. */
+type ModelDisplaySeed = ChatSettings & { levels?: readonly ThinkingLevel[] };
+export const ComposerModelSeed = createContext<ModelDisplaySeed | undefined>(undefined);
+
+export function ComposerModelDisplay({ seed, children }: { seed: ModelDisplaySeed; children: ReactNode }) {
+	return <ComposerModelSeed.Provider value={seed}>{children}</ComposerModelSeed.Provider>;
+}
+
+export function composerModelLabel(id?: string) {
+	return id ? prettyModel(id) : "—";
+}
+
+/** The UI uses a monospace font. For an id that needs font fallback, budget
+ * two cells per non-ASCII code point; the stacked pill still fits the real
+ * painted name and applies ellipsis only when that space actually runs out. */
+export function modelLabelCells(label: string) {
+	return [...label].reduce((cells, char) => cells + (/^[\x20-\x7e—]$/.test(char) ? 1 : 2), 0);
+}
+
+export function longestThinkingLabel(levels?: readonly ThinkingLevel[], level?: ThinkingLevel) {
+	return Math.max(1, level ? (THINKING_LABEL[level] ?? level).length : 0,
+		...(levels ?? Object.keys(THINKING_LABEL)).map(item => (THINKING_LABEL[item] ?? item).length));
+}
 
 /** provider:id → known contextWindow over the cached catalog, mirroring
  * the server's catalogContextLimits join. CLI aliases have no global
@@ -43,9 +66,14 @@ export function catalogLimits(catalog: Pick<ModelCatalogResponse, "models">): Ma
  * changing the new-session default. Unpicked reads "—" (the
  * no-factory-fallback language: the UI never presents a default model).
  */
-export function ModelControl({ chatId, onModelChange }: { chatId?: string; onModelChange?: (model: string | undefined) => void }) {
+export function ModelControl({ chatId, onModelChange, seed, onFit }: {
+	chatId?: string;
+	onModelChange?: (model: string | undefined) => void;
+	seed?: ModelDisplaySeed;
+	onFit?: (modelCells: number, thinkingCells: number, model?: ChatSettings["model"]) => void;
+}) {
 	const { catalog, refresh } = useModelCatalog();
-	const [models, setModels] = useState<ModelsSettings | undefined>();
+	const [models, setModels] = useState<ModelsSettings | null>();
 	// A successful read with no settings is a legacy session; undefined
 	// means no session record is known yet, not permission to inherit Strong.
 	const [session, setSession] = useState<{ settings?: ChatSettings }>();
@@ -73,12 +101,8 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 		}
 		fetch("/api/settings")
 			.then((r) => r.json() as Promise<{ settings: { models?: ModelsSettings } | null }>)
-			.then((body) => setModels(body.settings?.models ?? undefined))
-			.catch(() => {
-				/* the record fetch failing leaves the control read-only
-				   ("—" triggers, closed menus) — same posture as a
-				   catalog failure */
-			});
+			.then((body) => setModels(body.settings?.models ?? null))
+			.catch(() => { /* Keep the last confirmed settings, if any. */ });
 	}, [chatId]);
 
 	useEffect(() => {
@@ -122,30 +146,28 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	// only: the record stays unset until a fresh pick populates it.
 	const effectiveLevel = storedLevel ?? (entry ? defaultOrderLevel(levels) : undefined);
 
-	// The intuitive dropdown contract (owner, stats-control round 1): any
-	// click outside the open menu — or an Esc keypress — closes it. The
-	// menu's own surface keeps it open: the toggle buttons live inside the
-	// container, and the menu BODY lives in a portal on document.body
-	// (MenuShell) — never a container descendant, so its rows are carved
-	// out via [data-lh-menu] (the settings sections' discipline; without
-	// it a row's pointerdown counts as outside and eats the pick —
-	// live-caught in the fix wave, broken since the MenuShell migration).
-	useEffect(() => {
-		if (open === null) return;
-		const onPointerDown = (e: PointerEvent) => {
-			const popup = interactions.getTopLayer();
-			if (popup?.kind !== "popup" || !containerRef.current?.contains(popup.anchorRef?.current ?? null) || !interactions.isElementEligible(popup.rootRef.current)) return;
-			const t = e.target as Element;
-			if (t instanceof Element && t.closest("[data-lh-menu]")) return;
-			if (containerRef.current && !containerRef.current.contains(t)) {
-				setOpen(null);
-			}
-		};
-		document.addEventListener("pointerdown", onPointerDown);
-		return () => {
-			document.removeEventListener("pointerdown", onPointerDown);
-		};
-	}, [open, interactions]);
+	// Catalog validation and shortcuts still use the live record above. Seed
+	// the paint and row budget together so even the pre-hydration toolbar has
+	// the right height. Learning a ladder from GET /api/models must not restack
+	// it; a different model is the only thing that starts a different budget.
+	const recordReady = chatId
+		? !!(session && (models !== undefined || (session.settings?.model && session.settings.thinkingLevel !== undefined)))
+		: models !== undefined;
+	const displayModel = recordReady ? override?.model : seed?.model;
+	const displayId = displayModel?.id;
+	const displayProvider = displayModel?.provider;
+	const seededLevel = seed?.levels && displayId === seed.model?.id && displayProvider === seed.model?.provider
+		? defaultOrderLevel(seed.levels) : undefined;
+	const displayLevel = (recordReady ? effectiveLevel : seed?.thinkingLevel) ?? seededLevel;
+	const displayLabel = composerModelLabel(displayId);
+	const thinkingLabel = displayLevel === undefined ? "—" : (THINKING_LABEL[displayLevel] ?? displayLevel);
+	const fitIdentity = useRef(seed?.model ? `${seed.model.provider}:${seed.model.id}` : undefined);
+	useLayoutEffect(() => {
+		const identity = displayProvider && displayId ? `${displayProvider}:${displayId}` : undefined;
+		if (fitIdentity.current === identity) return;
+		fitIdentity.current = identity;
+		onFit?.(modelLabelCells(displayLabel), longestThinkingLabel(entry?.supportedLevels, displayLevel), displayModel);
+	}, [displayProvider, displayId, displayLabel, displayModel, entry, displayLevel, onFit]);
 
 	// One write seam: composeSlotModel preserves the cheap/vision siblings
 	// (replace-whole-section discipline) and the per-field independence of
@@ -224,7 +246,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 				void saveChat({ model: { provider, id }, thinkingLevel: level, ...(codexSpeed ? { codexSpeed } : {}) });
 			} else {
 				// composeSlotModel's empty-string convention: no level = unset.
-				void save(composeSlotModel(models, "strong", provider, id, level ?? ""));
+				void save(composeSlotModel(models ?? undefined, "strong", provider, id, level ?? ""));
 			}
 		},
 		[chatId, effectiveProvider, effectiveId, models, save, saveChat, speed],
@@ -293,9 +315,10 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	};
 
 	return (
-		<div ref={containerRef} className="relative flex flex-wrap items-center gap-1" data-testid="model-control">
+		<div ref={containerRef} className="lh-composer-model relative flex items-center gap-1.5" data-testid="model-control"
+			style={{ "--lh-thinking-label-width": `${modelLabelCells(thinkingLabel)}ch` } as CSSProperties}>
 			<Hint
-				label={effectiveId ? `${effectiveProvider ? `${effectiveProvider}:` : ""}${effectiveId}` : "Model selector"}
+				label={displayId ? `${displayProvider ? `${displayProvider}:` : ""}${displayId}` : "Model selector"}
 				action="open-model-picker"
 				side="bottom"
 			>
@@ -304,7 +327,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 					disabled={savingChat}
 					onClick={() => openMenu("model")}
 					aria-expanded={open === "model"}
-				>{effectiveId ? prettyModel(effectiveId) : "—"}</ModelPickerPill>
+				>{displayLabel}</ModelPickerPill>
 			</Hint>
 			{showFast && (
 				<Hint label={`Codex Fast ${speed === "fast" ? "on" : "off"} · This chat only. Can use more plan allowance or credits.`}>
@@ -343,10 +366,10 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 						openMenu("thinking");
 					}}
 					aria-expanded={open === "thinking"}
-				>{effectiveLevel === undefined ? "—" : (THINKING_LABEL[effectiveLevel] ?? effectiveLevel)}</ModelPickerPill>
+				>{thinkingLabel}</ModelPickerPill>
 			</Hint>
 			{!showFast && speeds.length > 0 && (
-				<ModelPickerPill data-testid="stats-speed" aria-label={`ChatGPT speed: ${SPEED_LABEL[speed]}`} aria-expanded={open === "speed"} onClick={() => openMenu("speed")}>
+				<ModelPickerPill data-testid="stats-speed" disabled={savingChat} aria-label={`ChatGPT speed: ${SPEED_LABEL[speed]}`} aria-expanded={open === "speed"} onClick={() => openMenu("speed")}>
 					{SPEED_LABEL[speed]}
 				</ModelPickerPill>
 			)}
@@ -357,9 +380,11 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 			{open === "model" && (
 				<MenuShell
 					anchorRef={containerRef}
+					dismissOutside
 					testid="model-menu" onClose={() => { setOpen(null); return "closed"; }}
 					preferredSide="up"
-					menuClass="flex w-[22rem] flex-col rounded-xl border bg-card p-2 text-xs shadow-xl"
+					fitViewport
+					menuClass="flex w-[22rem] max-w-[calc(100vw-1rem)] flex-col rounded-xl border bg-card p-2 text-xs shadow-xl"
 				>
 					{error && <div className="mb-1.5 text-destructive">{error}</div>}
 					<ModelMenuList
@@ -369,10 +394,8 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 						onPick={pickModel}
 						footer={
 							catalog && catalog.models.length === 0
-								? "No models — add a provider key in Keys"
-								: chatId
-									? "This session's model"
-									: "Strong tier — the default for new sessions"
+								? "No models — add a provider key in Providers"
+								: undefined
 						}
 					/>
 				</MenuShell>
@@ -381,16 +404,17 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 			{open === "thinking" && (
 				<MenuShell
 					anchorRef={containerRef}
+					dismissOutside
 					testid="thinking-menu" onClose={() => { setOpen(null); return "closed"; }}
 					preferredSide="up"
-					menuClass="flex w-44 flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
+					fitViewport
+					menuClass="flex w-44 max-w-[calc(100vw-1rem)] flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
 				>
 					<ThinkingMenuList
 						levels={catalog ? levels : []}
 						effectiveLevel={effectiveLevel}
 						onPick={(level) => apply(effectiveProvider ?? "", effectiveId ?? "", level as ThinkingLevel)}
 						empty={catalog ? (effectiveId ? `${prettyModel(effectiveId)} has no thinking levels.` : "Pick a model first.") : "Loading…"}
-						footer="Levels this model actually supports"
 					/>
 					{error && <div className="mt-1 text-destructive">{error}</div>}
 				</MenuShell>
@@ -398,8 +422,10 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 			{open === "speed" && !showFast && speeds.length > 0 && (
 				<MenuShell
 					anchorRef={containerRef}
+					dismissOutside
 					testid="codex-speed-menu" onClose={() => { setOpen(null); return "closed"; }}
 					preferredSide="up"
+					fitViewport
 					menuClass="flex w-60 flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
 				>
 					{(["standard", ...speeds] as const).map((choice) => (

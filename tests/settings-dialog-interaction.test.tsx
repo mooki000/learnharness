@@ -8,6 +8,7 @@ import { InteractionLayersProvider, useInteractionLayers, type CloseOutcome, typ
 import { SettingsDialogProvider, useSettingsDialog } from "../components/settings/settings-dialog.tsx";
 import type { AgentSettings } from "../src/core/settings.ts";
 import { installModalDom } from "./modal-dom.ts";
+import { chooseDropdown } from "./helpers/dropdown.ts";
 
 let root: Root | undefined;
 let restore: (() => void) | undefined;
@@ -104,14 +105,11 @@ it("Live Voice billing changes require a separate confirmed save and cannot race
 		if (next.liveProvider === "codex") await acknowledge.promise;
 		return Response.json({ settings: { version: 1, agent } });
 	};
-	const select = () => byTest("live-provider") as HTMLSelectElement;
-	const choose = (value: string) => act(async () => {
-		select().querySelector<HTMLOptionElement>(`option[value="${value}"]`)!.selected = true;
-		select().dispatchEvent(new window.Event("change", { bubbles: true }));
-	});
+	const select = () => byTest("live-provider") as HTMLButtonElement;
+	const choose = (value: string) => chooseDropdown(select(), value);
 	const save = () => act(async () => byTest("save-live-provider").click());
 	await f.mount(); await f.open("agent");
-	assert.equal(select().value, "codex");
+	assert.match(select().textContent!, /ChatGPT plan/);
 	await choose("openai"); await choose("codex");
 	assert.ok(!document.querySelector('[data-testid="save-live-provider"]'));
 	assert.deepEqual(writes, []);
@@ -121,19 +119,19 @@ it("Live Voice billing changes require a separate confirmed save and cannot race
 	assert.deepEqual(writes, [edited], "an unrelated save must not opt the user in");
 	await save();
 	assert.match(byTest("group-live-voice").querySelector('[role="alert"]')!.textContent!, /confirm the provider/);
-	assert.equal(select().value, "openai", "keep the draft after a mismatched acknowledgement");
+	assert.match(select().textContent!, /GPT Live 1\.2/, "keep the draft after a mismatched acknowledgement");
 	ignoreProvider = false;
 	await save();
 	assert.deepEqual(agent, { ...edited, liveProvider: "openai" });
 	await f.escape(); await f.open("agent");
-	assert.equal(select().value, "openai");
+	assert.match(select().textContent!, /GPT Live 1\.2/);
 	await choose("codex"); await save();
 	assert.equal(select().disabled, true);
 	const count = writes.length;
 	await act(async () => byTest("toggle-tool-demo").click());
 	assert.equal(writes.length, count, "a stale whole-section PUT would silently re-enable paid audio");
 	await act(async () => acknowledge.resolve());
-	assert.equal(select().value, "codex");
+	assert.match(select().textContent!, /ChatGPT plan/);
 	assert.deepEqual(agent, { ...edited, liveProvider: "codex" });
 });
 
