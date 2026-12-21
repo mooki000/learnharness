@@ -51,6 +51,9 @@ export function activate(ctx: Context): () => Promise<void> {
   // Only known, uninterrupted tutor appends can be merged into a stale
   // editor save. A restart, another editor or an external edit fails closed.
   const additions: { id: string; before: string | null; after: string; text: string }[] = [];
+  // A merged save changes the editor's text as well as its revision. If
+  // the response is lost, an exact retry needs those same additions back.
+  const receipts = new Map<string, { expected: string | null; submitted: string; revision: string; additions: string[] }>();
   function requireSession(id: string) {
     requireActive();
     const saved = ctx.learning.getSession(id);
@@ -80,6 +83,7 @@ export function activate(ctx: Context): () => Promise<void> {
       requireSession(id);
       signal?.throwIfAborted();
       await rename(temporary, file);
+      receipts.delete(id);
     } finally { await rm(temporary, { force: true }); }
     return { status: "saved" as const, revision: revisionOf(bytes) };
   }
@@ -115,6 +119,12 @@ export function activate(ctx: Context): () => Promise<void> {
     }
     return ordered(sessionId, async (file): Promise<SaveResult> => {
       const prior = await readFile(file);
+      requireActive();
+      const receipt = receipts.get(sessionId);
+      if (receipt && receipt.revision !== prior.revision) receipts.delete(sessionId);
+      else if (receipt && receipt.expected === expected && receipt.submitted === revisionOf(Buffer.from(text))) {
+        return { status: "saved", revision: receipt.revision, additions: [...receipt.additions] };
+      }
       if (prior.text === text) return { status: "saved", revision: prior.revision };
       const merge: string[] = [];
       let revision = prior.revision;
@@ -133,7 +143,10 @@ export function activate(ctx: Context): () => Promise<void> {
       const result = await commit(sessionId, file, prior, merge.reduce(appendParagraph, text));
       if (result.status === "conflict") return result;
       for (let i = additions.length - 1; i >= 0; i--) if (additions[i]!.id === sessionId) additions.splice(i, 1);
-      return merge.length ? { ...result, additions: merge } : result;
+      if (!merge.length) return result;
+      if (receipts.size >= 32) receipts.delete(receipts.keys().next().value!);
+      receipts.set(sessionId, { expected, submitted: revisionOf(Buffer.from(text)), revision: result.revision, additions: [...merge] });
+      return { ...result, additions: merge };
     });
   });
   return async () => {

@@ -3,7 +3,7 @@
   "id": "session-notes",
   "name": "Session Notes",
   "icon": "notebook-pen",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "minAppVersion": "0.9.0",
   "description": "Keep Markdown notes for each lesson. Your tutor can read saved notes when relevant and add to them on request.",
   "main": "main.js",

@@ -136,6 +136,59 @@ test("a tutor write racing an unsaved draft merges once, a second human writer s
   assert.deepEqual(await store.save("teach", "external edit", before.revision), { status: "conflict" });
   off();
 });
+
+test("retry after a lost merged save response recovers one copy of each addition, never a stale acknowledgement", async t => {
+  const store = await backend(t);
+  await store.save("teach", "original", null);
+  const before = await store.read("teach");
+  const replies: SaveResult[] = [];
+  const doc = createDocuments({
+    read: store.read,
+    async save(id, text, expected) {
+      const result = await store.save(id, text, expected);
+      replies.push(result);
+      if (replies.length === 1) throw new Error("response lost");
+      return result;
+    },
+  }, new AbortController().signal)("teach");
+  let state!: DocumentState;
+  const off = doc.observe(value => { state = value; });
+  await doc.flush();
+  doc.edit("my draft");
+  for (const id of ["例", "復習"]) {
+    store.sessions.get("teach")!.messages.push({ id, role: "user", timestamp: 3, content: "/note example" });
+    await store.tutor("teach", id)("append_session_notes", { markdown: id });
+  }
+  await assert.rejects(doc.flush(), /response lost/);
+  const saved = await store.read("teach");
+  assert.equal(saved.text, "my draft\n\n例\n\n復習");
+  assert.equal(state.text, "my draft");
+  assert.equal(state.dirty, true);
+  assert.deepEqual(await store.save("teach", "different draft", before.revision), { status: "conflict" });
+  assert.deepEqual(await store.save("teach", "my draft", null), { status: "conflict" });
+  await doc.flush();
+  assert.deepEqual(replies[1], replies[0]);
+  assert.equal(state.text, saved.text);
+  assert.equal(state.dirty, false);
+  assert.equal(state.error, null);
+  assert.deepEqual(await store.read("teach"), saved);
+  off();
+  await store.save("teach", "newer human edit", saved.revision);
+  assert.deepEqual(await store.save("teach", "my draft", before.revision), { status: "conflict" });
+  assert.equal((await store.read("teach")).text, "newer human edit");
+});
+
+test("a file changed outside the plugin invalidates a lost-reply receipt", async t => {
+  const store = await backend(t);
+  store.sessions.get("teach")!.messages.push({ id: "request", role: "user", timestamp: 1, content: "/note a word" });
+  await store.tutor("teach", "request")("append_session_notes", { markdown: "言葉" });
+  const result = await store.save("teach", "draft", null);
+  assert.deepEqual(await store.save("teach", "draft", null), result);
+  await writeFile(path.join(store.dataDirectory, "teach.md"), "external");
+  assert.deepEqual(await store.save("teach", "draft", null), { status: "conflict" });
+  assert.equal((await store.read("teach")).text, "external");
+});
+
 test("opens without a file, replaces UTF-8 atomically, and never mixes saved teaching/practice notes", async t => {
   const store = await backend(t);
   assert.deepEqual(await store.read("teach"), { text: "", revision: null });
