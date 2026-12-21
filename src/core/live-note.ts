@@ -2,9 +2,9 @@ import type { LiveRequest, LiveSeen, LiveTranscriptEntry } from "./contracts/liv
 
 const MAX_TURNS = 14, MAX_TURN_CHARS = 260;
 
-/** The newest voice turns of a lesson: what its tutor knows once these have been passed on. */
+/** The newest voice turns of a lesson that are over: what its tutor knows once they have been passed on. */
 export function newestVoiceTurns(history: readonly LiveTranscriptEntry[]): LiveSeen {
-	const last = (role: LiveTranscriptEntry["role"]) => history.findLast((entry) => entry.role === role)?.turn ?? 0;
+	const last = (role: LiveTranscriptEntry["role"]) => history.findLast((entry) => entry.role === role && entry.final)?.turn ?? 0;
 	return { user: last("user"), assistant: last("assistant") };
 }
 
@@ -12,7 +12,8 @@ export function newestVoiceTurns(history: readonly LiveTranscriptEntry[]): LiveS
 export const voiceRequestText = (request: string) => `From our call: ${request}`;
 
 /** What the lesson's tutor is told about the call with its next turn: the voice turns it has
- * not seen, what the voice asked for, and whether the learner is still on the line. */
+ * not seen, what the voice asked for, and whether the learner is still on the line. `seen` is
+ * missing only for calls from before the tutor was told about them; those are not news. */
 export function voiceNote({ history, seen, request, onCall }: {
 	history: readonly LiveTranscriptEntry[];
 	seen?: LiveSeen;
@@ -20,7 +21,7 @@ export function voiceNote({ history, seen, request, onCall }: {
 	onCall: boolean;
 }): string | undefined {
 	const turns = history
-		.filter((entry) => entry.final && entry.turn > (seen?.[entry.role] ?? 0))
+		.filter((entry) => seen && entry.final && entry.turn > seen[entry.role])
 		.slice(-MAX_TURNS)
 		.map(({ role, text }) => ({ [role === "user" ? "learner" : "voice"]: text.length > MAX_TURN_CHARS ? `${text.slice(0, MAX_TURN_CHARS - 1).replace(/[\uD800-\uDBFF]$/u, "")}…` : text }));
 	if (!turns.length && !request && !onCall) return;

@@ -39,7 +39,7 @@ import { getPluginAgentContributions, getPluginHost } from "./plugins.ts";
 import { gatherTurnContext, type TurnContextInput } from "./plugin-turn-context.ts";
 import { newestVoiceTurns, voiceNote } from "../core/live-note.ts";
 import type { ChatWriteOptions } from "../core/ports.ts";
-import { onCall } from "./live/presence.ts";
+import { handingIn, onCall } from "./live/presence.ts";
 import { activeProblemOf } from "../core/native-messages.ts";
 import type { QuestionAnswerData } from "../core/question-core.ts";
 import { preparePluginQuestionSubmission, reconcilePluginQuestionCompatibility, type QuestionTypeResolver } from "./plugin-questions.ts";
@@ -297,7 +297,10 @@ export async function handleChatRequest(
  * agent turn as a background object. Also the wake pipeline's entry
  * (TurnInput's steer kind appends the marker under the same claim).
  */
-export async function handleChatInput(
+// FORK: while an answer is handed in, an open voice call leaves its card alone (live/presence.ts).
+export const handleChatInput = (...args: Parameters<typeof admitChatInput>): Promise<Response> =>
+	args[1].type === "answer" || args[1].type === "plugin-question-answer" ? handingIn(args[0], () => admitChatInput(...args)) : admitChatInput(...args);
+async function admitChatInput(
 	chatId: string,
 	input: TurnInput,
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,

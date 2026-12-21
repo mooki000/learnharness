@@ -13,7 +13,7 @@ import { useSettingsSaved } from "@/components/settings-signal";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { claimLiveMicrophone } from "@/components/dictation-state";
 
-const ICE_GATHER_TIMEOUT_MS = 2_000, OUTPUT_ACTIVE_THRESHOLD = 0.015, OUTPUT_HOLD_MS = 400;
+const ICE_GATHER_TIMEOUT_MS = 2_000, OUTPUT_ACTIVE_THRESHOLD = 0.015, OUTPUT_HOLD_MS = 400, RETRY_MS = 500;
 const VOICE_KEY = "lh-live-voice-openai";
 export const LIVE_VOICE_NOT_CONNECTED = "Live Voice needs an OpenAI API key";
 const QUIET_END = "The call ended after ten quiet minutes.";
@@ -82,7 +82,8 @@ interface Line {
 
 export function useLiveVoice({ chatId, onBeforeStart }: { chatId: string; onBeforeStart?: () => void }): LiveVoiceController {
 	const liveUrl = `/api/chats/${encodeURIComponent(chatId)}/live`;
-	const [available, setAvailable] = useState(false);
+	/** Unknown until the server has said so; a press on Live then finds out. */
+	const [available, setAvailable] = useState(true);
 	const [voice, setVoiceState] = useState<LiveVoiceId>(DEFAULT_LIVE_VOICE);
 	const [phase, setPhase] = useState<LivePhase>("idle");
 	const [speaking, setSpeaking] = useState(false);
@@ -96,7 +97,7 @@ export function useLiveVoice({ chatId, onBeforeStart }: { chatId: string; onBefo
 	const releaseMicrophone = useRef<(() => void) | null>(null);
 	const quietRef = useRef(quiet);
 	const pageAudio = useRef(new Set<string>());
-	/** Pause and hold reach the server in the order they happened. */
+	/** Pause and hold reach the server one after the other. */
 	const changes = useRef(Promise.resolve(true));
 
 	const applyQuiet = useCallback((next: Partial<typeof quiet>) => {
@@ -107,12 +108,18 @@ export function useLiveVoice({ chatId, onBeforeStart }: { chatId: string; onBefo
 		if (speaker) speaker.muted = paused || held;
 		if (paused || held) setSpeaking(false);
 	}, []);
-	const tellServer = useCallback((change: { paused?: boolean; held?: boolean }) => {
+	/** Says how the call stands now, whole and until it arrives: a release that gets lost would leave it on hold. */
+	const tellServer = useCallback(() => {
 		const liveId = line.current?.liveId;
 		return changes.current = changes.current.then(async () => {
-			if (!liveId) return false;
-			const response = await fetch(liveUrl, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ liveId, ...change }) }).catch(() => null);
-			return response?.ok === true;
+			for (let wait = RETRY_MS; liveId && line.current?.liveId === liveId; wait *= 2) {
+				const { paused, held } = quietRef.current;
+				const response = await fetch(liveUrl, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ liveId, paused, held }) }).catch(() => null);
+				if (response?.ok) return true;
+				if (response?.status === 404 || wait > RETRY_MS * 16) return false;
+				await new Promise((resolve) => setTimeout(resolve, wait));
+			}
+			return false;
 		});
 	}, [liveUrl]);
 
@@ -226,7 +233,7 @@ export function useLiveVoice({ chatId, onBeforeStart }: { chatId: string; onBefo
 			events.onerror = () => { if (!over() && events.readyState === EventSource.CLOSED) void hangUp(); };
 			setPhase("listening");
 			// A clip can already be playing when the call comes up.
-			if (pageAudio.current.size) { applyQuiet({ held: true }); void tellServer({ held: true }); }
+			if (pageAudio.current.size) { applyQuiet({ held: true }); void tellServer(); }
 		} catch (cause) {
 			if (over()) return;
 			setError(startError(cause));
@@ -251,7 +258,7 @@ export function useLiveVoice({ chatId, onBeforeStart }: { chatId: string; onBefo
 		applyQuiet({ paused });
 		const mine = attempt.current;
 		// The call may be gone after a long pause; then Resume starts a new one, which goes on from the transcript.
-		if (!await tellServer({ paused }) && !paused && attempt.current === mine) {
+		if (!await tellServer() && !paused && attempt.current === mine) {
 			void hangUp(true);
 			await connect();
 		}
@@ -267,7 +274,7 @@ export function useLiveVoice({ chatId, onBeforeStart }: { chatId: string; onBefo
 			const held = sources.size > 0;
 			if (!line.current?.liveId || held === quietRef.current.held) return;
 			applyQuiet({ held });
-			void tellServer({ held });
+			void tellServer();
 		};
 		window.addEventListener(PAGE_AUDIO_EVENT, onPageAudio);
 		return () => { window.removeEventListener(PAGE_AUDIO_EVENT, onPageAudio); };

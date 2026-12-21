@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createProvider, createFauxCore, fauxAssistantMessage, fauxText, type Context, type StreamFunction } from "@earendil-works/pi-ai";
 import type { LhMessage } from "../src/core/native-messages.ts";
+import { handingIn } from "../src/server/live/presence.ts";
 import type { TurnContextInput } from "../src/server/plugin-turn-context.ts";
 
 // FORK: the per-message plugin background through the real turn handler. The model is the
@@ -147,7 +148,11 @@ test("leaving the open question sets it aside, unanswered, and the exercise star
 	const quiz = { ...openQuiz, content: ["one", "two"].map(id => ({ type: "toolCall", id, name: "quiz", arguments: { question: `Question ${id}?`, options: [{ label: "a" }, { label: "b" }], correctAnswer: "a", explanation: "e", type: "check", nodeId: "n" } })) } as unknown as LhMessage;
 	chatStore.saveMessages(chat.id, [quiz]);
 	faux.setResponses([fauxAssistantMessage([fauxText("Here it is.")])]);
-	assert.equal(await requestExercise(chat.id, "Speaking instead.", "now"), "started");
+	// They said "leave this one" about a card they have answered since, or are answering right now: the next one stays.
+	assert.equal(await requestExercise(chat.id, "Speaking instead.", "now", "the card before"), "waiting");
+	await handingIn(chat.id, async () => { assert.equal(await requestExercise(chat.id, "Speaking instead.", "now", "one"), "waiting"); });
+	assert.equal(chatStore.getChat(chat.id)!.messages.length, 1);
+	assert.equal(await requestExercise(chat.id, "Speaking instead.", "now", "one"), "started");
 	await settled(chat.id);
 	const messages = chatStore.getChat(chat.id)!.messages;
 	assert.deepEqual(messages.slice(0, 4).map(m => m.role), ["assistant", "toolResult", "toolResult", "user"], "every card of the set is set aside");
@@ -155,6 +160,31 @@ test("leaving the open question sets it aside, unanswered, and the exercise star
 	assert.equal(messages[3]!.role === "user" && messages[3]!.content, "From our call: Speaking instead.");
 	assert.equal(await startWaiting(chat.id), "started", "nothing is left to start twice");
 	assert.equal(chatStore.getChat(chat.id)!.messages.filter(m => m.role === "user").length, 1);
+});
+
+test("a request that cannot start is tried again when the lesson has moved on, not over and over", async (t) => {
+	watchRequests();
+	const chat = chatStore.createChat("Synthetic full disk");
+	chatStore.saveSettings(chat.id, { model: { provider, id: "chat-model" } });
+	t.mock.method(console, "error", () => {}); t.mock.method(console, "warn", () => {});
+	const save = t.mock.method(chatStore, "saveMessages", () => { throw new Error("disk full"); });
+	await assert.rejects(requestExercise(chat.id, "A dictation.", "now"), /could not/);
+	for (let i = 0; i < 20; i++) await settled(chat.id);
+	assert.equal(save.mock.callCount(), 1, "its own failed start does not start it again");
+	save.mock.restore();
+	faux.setResponses([fauxAssistantMessage([fauxText("Hello.")]), fauxAssistantMessage([fauxText("Here it is.")])]);
+	await handleChatInput(chat.id, { type: "text", text: "Hello" });
+	for (let i = 0; i < 100 && chatStore.getChat(chat.id)!.liveRequest; i++) await settled(chat.id);
+	assert.equal(chatStore.getChat(chat.id)!.liveRequest, undefined);
+});
+
+test("a long talk is kept whole, and only what is said from now on is news for the tutor", () => {
+	const chat = chatStore.createChat("Synthetic long talk");
+	const turns = (count: number) => Array.from({ length: count }, (_, i) => ({ role: "user" as const, turn: i + 1, text: `Sentence ${i + 1}`, final: true }));
+	chatStore.updateLiveTranscript(chat.id, () => turns(300));
+	const record = chatStore.getChat(chat.id)!;
+	assert.equal(record.liveTranscript!.length, 300);
+	assert.deepEqual(record.liveSeen, { user: 0, assistant: 0 });
 });
 
 test("a request made while the tutor is working starts by itself when that turn ends", async () => {

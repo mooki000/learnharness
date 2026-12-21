@@ -34,7 +34,8 @@ export interface LiveTranscriptEntry {
 	final: boolean;
 }
 
-export const MAX_LIVE_TRANSCRIPT_ENTRIES = 200;
+/** Of a whole lesson: some hours of talk. */
+export const MAX_LIVE_TRANSCRIPT_ENTRIES = 1000;
 
 /** Upsert one spoken transcript entry keyed by `(role, turn)` so streaming
  *  deltas update the active bubble in place instead of duplicating rows. */

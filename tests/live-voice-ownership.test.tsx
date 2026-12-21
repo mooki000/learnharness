@@ -25,6 +25,8 @@ async function fixture(t: TestContext) {
 		available: true, offers: [] as unknown[], closed: [] as string[], changes: [] as unknown[],
 		offer: undefined as Promise<Response> | undefined, resume: undefined as Promise<Response> | undefined,
 		permission: undefined as Promise<void> | undefined,
+		/** So many changes never reach the server. */
+		lose: 0,
 	};
 	const pluginWords: string[] = [];
 	const plugins = <>
@@ -108,6 +110,7 @@ async function fixture(t: TestContext) {
 					return state.offer ?? Response.json({ liveId: `call-${state.starts}`, sdpAnswer: "answer" });
 				}
 				if (init?.method === "PATCH") {
+					if (state.lose > 0) { state.lose--; throw new TypeError("network"); }
 					const { liveId: _liveId, ...change } = JSON.parse(String(init.body));
 					state.changes.push(change);
 					return change.paused === false && state.resume ? state.resume : Response.json({});
@@ -187,7 +190,21 @@ test("the call waits while the page plays or records, and goes on by itself; the
 	await f.click("live-voice-mute"); await f.click("live-voice-pause");
 	await f.pageAudio("clip", true); await f.pageAudio("clip", false);
 	assert.deepEqual([f.button("live-voice-phase").textContent, f.tracks[0]!.enabled], ["Paused", false]);
-	assert.deepEqual(f.state.changes, [{ held: true }, { held: false }, { held: true }, { held: false }, { paused: true }, { held: true }, { held: false }]);
+	const [open, hold, pause, both] = [{ paused: false, held: false }, { paused: false, held: true }, { paused: true, held: false }, { paused: true, held: true }];
+	assert.deepEqual(f.state.changes, [hold, open, hold, open, pause, both, pause], "the server always hears the whole state");
+});
+
+test("a release that gets lost on the way is sent again: the call does not stay on hold", async t => {
+	const f = await fixture(t);
+	await f.click("live-voice-toggle");
+	await f.pageAudio("clip", true);
+	f.state.lose = 1;
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	await f.pageAudio("clip", false);
+	assert.equal(f.state.changes.length, 1);
+	await act(async () => { t.mock.timers.tick(500); });
+	t.mock.timers.reset();
+	assert.deepEqual(f.state.changes.at(-1), { paused: false, held: false });
 });
 
 test("a call that ended because nobody used it says so, and End closes a call that was still starting", async t => {

@@ -13,15 +13,17 @@ import { getPluginHost } from "../plugins.ts";
 import { effectiveSettings, stores } from "../stores.ts";
 import { decide, type LiveDecision } from "./helper.ts";
 import { liveInstructions } from "./instructions.ts";
-import { fitUpdate, LIVE_NOT_CONNECTED, LiveDialogue, type LiveWireEvent } from "./openai.ts";
-import { setOnCall } from "./presence.ts";
-import { cancelRequest, requestExercise, watchRequests, type RequestOutcome } from "./requests.ts";
+import { fitUpdate, GAP_MS, LIVE_NOT_CONNECTED, LiveDialogue, type LiveWireEvent } from "./openai.ts";
+import { answerOnItsWay, setOnCall } from "./presence.ts";
+import { cancelRequest, openCardOf, requestExercise, watchRequests, type RequestOutcome } from "./requests.ts";
 import { extractLiveSessionContext, extractTurnSpokenSummary, resolveSpokenInput } from "./speech-extract.ts";
 import { LiveSignalingError, LiveTransport, type LiveCall, type LiveTransportOptions } from "./transport.ts";
 
 const DETACH_GRACE_MS = 3_500, FIRST_ATTACH_MS = 10_000, HEARTBEAT_MS = 15_000;
 /** A forgotten call costs money by the minute. */
 const QUIET_END_MS = 10 * 60_000;
+/** Longer than any answer the learner would still wait for. */
+const HELPER_MS = 45_000;
 
 export class LiveSessionError extends Error {
 	constructor(readonly status: number, readonly code: string, message: string) {
@@ -38,9 +40,10 @@ export interface LiveSessionDeps {
 	/** The plugins' notes on the learner, asked once when a call starts. */
 	notes: (input: LiveContextInput) => Promise<string | undefined>;
 	decide: (record: ChatRecord, call: readonly LiveTranscriptEntry[], open: string | undefined, signal: AbortSignal) => Promise<LiveDecision>;
-	exercise: (chatId: string, request: string, when: "now" | "next") => Promise<RequestOutcome>;
-	/** Submits a spoken choice. False when it names none of the options. */
-	answer: (chatId: string, text: string) => Promise<boolean>;
+	/** `card`: what was open when the learner spoke. Only that one is ever answered or set aside for them. */
+	exercise: (chatId: string, request: string, when: "now" | "next", card: string | undefined) => Promise<RequestOutcome>;
+	/** Submits a spoken choice. `unclear`: it names none of the options. `late`: that card is answered already. */
+	answer: (chatId: string, text: string, card: string | undefined) => Promise<"taken" | "unclear" | "late">;
 	/** The call is over; these are its turns. */
 	ended: (chatId: string, turns: LiveTranscriptEntry[]) => void;
 	onServerEvent: typeof onServerEvent;
@@ -59,6 +62,7 @@ interface Session {
 	/** The page plays or records audio of its own. */
 	held: boolean;
 	ended?: { error?: string; quiet?: true };
+	closing?: Promise<void>;
 	call: LiveCall;
 	dialogue: LiveDialogue;
 	abort: AbortController;
@@ -66,12 +70,15 @@ interface Session {
 	history: LiveTranscriptEntry[];
 	/** Turns up to here belong to earlier calls. */
 	before: { user: number; assistant: number };
-	/** The one delegation being worked on; a newer one replaces it. */
-	work?: { id: string; abort: AbortController };
+	/** The learner's wishes, dealt with one after the other: a later one never drops an earlier one. */
+	wishes: { open: number; done: Promise<void> };
 	/** Messages of the lesson the voice already knows about. */
 	known: number;
-	/** Updates kept back while the call is held or paused. */
+	/** Replies kept back while the call is held or paused. */
 	outbox: object[];
+	/** The lesson's news kept back meanwhile: only the latest, because it says what is on screen now. */
+	news?: object;
+	silence: Partial<Record<"user" | "assistant", ReturnType<typeof setTimeout>>>;
 	listeners: Set<(event: LiveClientEvent) => void>;
 	detach?: ReturnType<typeof setTimeout>;
 	quiet?: ReturnType<typeof setTimeout>;
@@ -80,10 +87,12 @@ interface Session {
 
 export function createLiveSessionManager(deps: LiveSessionDeps) {
 	const sessions = new Map<string, Session>();
+	/** Calls that are hanging up. The next one in the same lesson goes on from their last words. */
+	const leaving = new Map<string, Promise<void>>();
 	const grace = deps.detachGraceMs ?? DETACH_GRACE_MS, quietMs = deps.quietEndMs ?? QUIET_END_MS;
 
 	const send = (session: Session, event: LiveClientEvent) => { for (const listener of [...session.listeners]) listener(event); };
-	const rest = (session: Session): LivePhase => session.paused ? "paused" : session.held ? "held" : session.work ? "working" : "listening";
+	const rest = (session: Session): LivePhase => session.paused ? "paused" : session.held ? "held" : session.wishes.open ? "working" : "listening";
 	const showPhase = (session: Session, phase = rest(session)) => {
 		if (session.phase === phase) return;
 		session.phase = phase;
@@ -96,8 +105,10 @@ export function createLiveSessionManager(deps: LiveSessionDeps) {
 	};
 
 	/** `speak`: something to say aloud, in the voice's own words. Otherwise it is only told. */
-	function tell(session: Session, text: string, speak: boolean, delegation: string | null = null) {
-		const update = { type: speak ? "session.commentary.append" : "session.thinking.append", delegation_id: delegation, content: fitUpdate(text) };
+	const updateOf = (text: string, speak: boolean, delegation: string | null = null) =>
+		({ type: speak ? "session.commentary.append" : "session.thinking.append", delegation_id: delegation, content: fitUpdate(text) });
+	function tell(session: Session, delegation: string, text: string, speak: boolean) {
+		const update = updateOf(text, speak, delegation);
 		if (session.held || session.paused) session.outbox.push(update);
 		else session.call.send(update);
 	}
@@ -111,8 +122,11 @@ export function createLiveSessionManager(deps: LiveSessionDeps) {
 		if (!entry.text) return;
 		session.history = upsertLiveTranscript(session.history, entry);
 		send(session, { type: "transcript", entry });
+		clearTimeout(session.silence[role]);
+		session.silence[role] = setTimeout(() => finishTurn(session, role), GAP_MS);
+		session.silence[role].unref?.();
 	}
-	/** A turn is saved once a new one of the same speaker begins, and at the end of the call. */
+	/** A turn is over, and saved, once its speaker has been silent for a moment, begins a new one or hangs up. */
 	function finishTurn(session: Session, role: "user" | "assistant") {
 		const open = session.history.find((entry) => entry.role === role && entry.turn === session.turn[role] && !entry.final);
 		if (!open) return;
@@ -122,77 +136,90 @@ export function createLiveSessionManager(deps: LiveSessionDeps) {
 		send(session, { type: "transcript", entry });
 	}
 
-	async function delegated(session: Session, id: string) {
-		session.work?.abort.abort();
-		const work = session.work = { id, abort: new AbortController() };
-		showPhase(session);
-		inUse(session);
-		const current = () => session.work === work && !session.ended;
-		try {
-			const record = deps.getChat(session.chatId);
-			if (!record) throw new Error("This lesson is gone.");
-			const open = extractLiveSessionContext(record).activePrompt;
-			const decision = await deps.decide(record, session.history, open, AbortSignal.any([work.abort.signal, session.abort.signal]));
-			if (!current()) return;
-			switch (decision.action) {
-				case "ignore":
-					tell(session, "That was not meant for you. Say nothing.", false, id);
-					break;
-				case "reply":
-					tell(session, decision.say || "I didn't catch that. Could you say it again?", true, id);
-					break;
-				case "answer":
-					if (await deps.answer(session.chatId, decision.answer)) tell(session, "Their answer is in. The lesson looks at it now.", false, id);
-					else tell(session, "Ask which of the options on the screen they mean.", true, id);
-					break;
-				case "exercise": {
-					// The words come first: setting an exercise up takes the lesson a while.
-					tell(session, decision.say || "I'll put something on your screen.", true, id);
-					const outcome = await deps.exercise(session.chatId, decision.request, decision.when);
-					tell(session, outcome === "started" ? "The lesson is preparing the exercise. Go on talking until it is there." : "The exercise comes right after the question that is open now.", false, id);
-				}
+	/** The voice turned to the lesson. What was promised aloud is kept even when the learner hangs up first. */
+	function delegated(session: Session, id: string) {
+		session.wishes.open++;
+		if (!session.ended) { showPhase(session); inUse(session); }
+		session.wishes.done = session.wishes.done.then(async () => {
+			try { await carryOut(session, id); }
+			catch (error) {
+				console.warn(`[live] delegation failed (${session.chatId}): ${error instanceof Error ? error.message : String(error)}`);
+				tell(session, id, "The lesson could not do that just now. Tell the learner briefly and go on talking.", true);
 			}
-		} catch (error) {
-			if (!current()) return;
-			console.warn(`[live] delegation failed (${session.chatId}): ${error instanceof Error ? error.message : String(error)}`);
-			tell(session, `The lesson could not do that: ${error instanceof Error ? error.message : "it is unavailable"} Tell the learner briefly and go on talking.`, true, id);
-		} finally {
-			if (session.work === work) session.work = undefined;
+			session.wishes.open--;
 			if (!session.ended) showPhase(session);
+		});
+	}
+	async function carryOut(session: Session, id: string) {
+		const record = deps.getChat(session.chatId);
+		if (!record) throw new Error("This lesson is gone.");
+		const card = openCardOf(record.messages);
+		const decision = await deps.decide(record, session.history, extractLiveSessionContext(record).activePrompt, AbortSignal.timeout(HELPER_MS));
+		switch (decision.action) {
+			case "ignore":
+				tell(session, id, "That was not meant for you. Say nothing.", false);
+				break;
+			case "reply":
+				tell(session, id, decision.say || "I didn't catch that. Could you say it again?", true);
+				break;
+			case "answer": {
+				const result = await deps.answer(session.chatId, decision.answer, card);
+				if (result === "unclear") tell(session, id, "That names none of the options. Ask which one they mean, or let them answer on screen.", true);
+				else tell(session, id, result === "taken" ? "Their answer is in. The lesson looks at it now." : "They have answered that one on screen already.", false);
+				break;
+			}
+			case "exercise": {
+				// The words come first: setting an exercise up takes the lesson a while.
+				tell(session, id, decision.say || "I'll put something on your screen.", true);
+				const outcome = await deps.exercise(session.chatId, decision.request, decision.when, card);
+				tell(session, id, outcome === "started" ? "The lesson is preparing the exercise. Go on talking until it is there." : "The exercise comes right after the question that is open now.", false);
+			}
 		}
 	}
 
 	/** The lesson moved on: the learner answered on screen, or the tutor wrote or posed something. */
 	function lessonChanged(session: Session, settled: boolean) {
+		if (session.phase === "connecting") return; // told once the line is up
 		const record = deps.getChat(session.chatId);
 		if (!record || record.messages.length === session.known) return;
 		const news = record.messages.slice(session.known);
 		session.known = record.messages.length;
-		inUse(session);
+		// A paused call that is forgotten ends, however long the learner goes on with the cards.
+		if (!session.paused) inUse(session);
+		const report = (text: string, speak: boolean) => {
+			const update = updateOf(text, speak);
+			if (session.held || session.paused) session.news = update;
+			else session.call.send(update);
+		};
 		const open = extractLiveSessionContext(record).activePrompt;
 		const screen = open ? `On screen now: ${open}` : "Nothing is open on screen now.";
 		// An answer, or a card set aside, is always the first new message.
 		const first = news[0]!;
 		const aside = first.role === "toolResult" && /"dismissed":true|"plugin-question-cancelled"/.test(JSON.stringify(first.details ?? null));
 		const did = first.role !== "toolResult" ? "" : aside ? "they set a card aside. " : "they answered on screen. ";
-		if (!settled) { tell(session, `Lesson: ${did}${screen}`, false); return; }
+		if (!settled) { report(`Lesson: ${did}${screen}`, false); return; }
 		const wrote = extractTurnSpokenSummary(news);
 		// The tutor's words get most of the room, but never push out what is on screen.
-		tell(session, `Lesson: ${did}${wrote ? `The feedback and text there: ${fitUpdate(wrote, 300)} ` : ""}${fitUpdate(screen, 130)}`, true);
+		report(`Lesson: ${did}${wrote ? `The feedback and text there: ${fitUpdate(wrote, 300)} ` : ""}${fitUpdate(screen, 130)}`, true);
 	}
 
-	async function end(session: Session, how: { error?: string; quiet?: true } = {}) {
-		if (session.ended) return;
+	function end(session: Session, how: { error?: string; quiet?: true } = {}): Promise<void> {
+		if (session.closing) return session.closing;
+		const closing = session.closing = hangUp(session, how).finally(() => { if (leaving.get(session.chatId) === closing) leaving.delete(session.chatId); });
+		leaving.set(session.chatId, closing);
+		return closing;
+	}
+	async function hangUp(session: Session, how: { error?: string; quiet?: true }) {
 		session.ended = how;
 		for (const timer of [session.detach, session.quiet]) clearTimeout(timer);
 		session.unsubscribe?.();
-		session.dialogue.clear();
 		if (sessions.get(session.chatId) === session) { sessions.delete(session.chatId); setOnCall(session.chatId, false); }
 		// Hanging up can still bring the last words.
 		await session.call.close().catch(() => {});
 		session.abort.abort();
 		finishTurn(session, "user");
 		finishTurn(session, "assistant");
+		emit("record-changed", { chatId: session.chatId });
 		if (how.error) send(session, { type: "error", message: how.error });
 		send(session, { type: "ended", ...how });
 		session.listeners.clear();
@@ -224,19 +251,20 @@ export function createLiveSessionManager(deps: LiveSessionDeps) {
 		const apiKey = deps.apiKey();
 		if (!apiKey) throw new LiveSessionError(503, "not_connected", LIVE_NOT_CONNECTED);
 		const previous = sessions.get(params.chatId);
-		if (previous) await end(previous);
+		await (previous ? end(previous) : leaving.get(params.chatId));
 		const record = deps.getChat(params.chatId);
 		if (!record) throw new LiveSessionError(404, "not_found", "Unknown chat");
 		const history = sanitizeLiveTranscript(record.liveTranscript, { markFinal: true });
 		const context = extractLiveSessionContext({ ...record, liveTranscript: history });
 		// Whatever a plugin says, the call starts without it rather than not at all.
-		const notes = await deps.notes({ chatId: params.chatId, ...(context.hasPendingQuestion ? { open: true as const } : {}) }).catch(() => undefined);
+		const notes = await deps.notes({ chatId: params.chatId }).catch(() => undefined);
 		const abort = new AbortController();
 		const voice = isLiveVoice(params.voice) ? params.voice : DEFAULT_LIVE_VOICE;
 		const session: Session = {
 			id: randomUUID(), chatId: params.chatId, voice, phase: "connecting", paused: false, held: false, abort,
-			turn: newestVoiceTurns(history), before: newestVoiceTurns(history), history, known: record.messages.length, outbox: [], listeners: new Set(),
-			dialogue: new LiveDialogue((role, text, fresh) => caption(session, role, text, fresh), (id) => { void delegated(session, id); }),
+			turn: newestVoiceTurns(history), before: newestVoiceTurns(history), history, known: record.messages.length, outbox: [], silence: {}, listeners: new Set(),
+			wishes: { open: 0, done: Promise.resolve() },
+			dialogue: new LiveDialogue((role, text, fresh) => caption(session, role, text, fresh), (id) => delegated(session, id)),
 			call: deps.createTransport({
 				apiKey, sdpOffer: params.sdpOffer, voice, signal: abort.signal, onEvent: (event) => onEvent(session, event),
 				instructions: liveInstructions({
@@ -264,6 +292,8 @@ export function createLiveSessionManager(deps: LiveSessionDeps) {
 		session.detach.unref?.();
 		inUse(session);
 		showPhase(session);
+		// The tutor may have posed a card while the line was coming up.
+		lessonChanged(session, true);
 		return { liveId: session.id, sdpAnswer };
 	}
 
@@ -282,7 +312,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps) {
 				};
 				session.listeners.add(listener);
 				listener({ type: "phase", phase: session.phase });
-				for (const entry of session.history) listener({ type: "transcript", entry });
+				for (const entry of session.history) if (entry.turn > session.before[entry.role]) listener({ type: "transcript", entry });
 				heartbeat = setInterval(() => write(": ping\n\n"), HEARTBEAT_MS);
 				heartbeat.unref?.();
 			},
@@ -305,7 +335,10 @@ export function createLiveSessionManager(deps: LiveSessionDeps) {
 		session.held = change.held ?? session.held;
 		const now = session.paused || session.held;
 		if (now !== silent && !session.call.send({ type: now ? "session.input_audio.mute" : "session.input_audio.unmute" })) return false;
-		if (!now) for (const update of session.outbox.splice(0)) session.call.send(update);
+		if (!now) {
+			for (const update of [...session.outbox.splice(0), ...(session.news ? [session.news] : [])]) session.call.send(update);
+			session.news = undefined;
+		}
 		inUse(session);
 		showPhase(session);
 		return true;
@@ -329,13 +362,14 @@ export function createLiveSessionManager(deps: LiveSessionDeps) {
 }
 export type LiveSessionManager = ReturnType<typeof createLiveSessionManager>;
 
-async function answerBySpeech(chatId: string, text: string): Promise<boolean> {
+async function answerBySpeech(chatId: string, text: string, card: string | undefined): Promise<"taken" | "unclear" | "late"> {
 	const record = stores.chatStore.getChat(chatId);
-	const input = record && resolveSpokenInput(record.messages, text);
-	if (!input) return false;
+	if (!record || openCardOf(record.messages) !== card || answerOnItsWay(chatId)) return "late";
+	const input = resolveSpokenInput(record.messages, text);
+	if (!input) return "unclear";
 	const response = await handleChatInput(chatId, input);
 	if (!response.ok) throw new Error((await response.json().catch(() => ({})) as { error?: string }).error || "The answer could not be saved.");
-	return true;
+	return "taken";
 }
 
 const KEY = Symbol.for("lh.live.sessionManager");
@@ -379,7 +413,7 @@ export async function handleLivePreviewRequest(chatId: string, plugin: string): 
 	const record = stores.chatStore.getChat(chatId);
 	if (!record) return refuse("Unknown lesson", 404);
 	const context = extractLiveSessionContext(record);
-	const note = await livePluginNote(await getPluginHost(), plugin, { chatId, ...(context.hasPendingQuestion ? { open: true } : {}) });
+	const note = await livePluginNote(await getPluginHost(), plugin, { chatId });
 	return Response.json({ active: !!liveSessionManager().activeLiveId(chatId), pending: context.hasPendingQuestion, plan: !!context.planSummary, recent: !!context.recentTurns, priorVoice: !!context.priorVoiceTurns, note: note ?? null }, noStore);
 }
 

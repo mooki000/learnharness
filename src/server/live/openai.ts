@@ -64,10 +64,11 @@ export function parseEvent(raw: string): LiveWireEvent | null {
 // The API reports speech as timed fragments and a delegation as an instant on the same
 // timeline, without words. Put fragments together into turns, and wait briefly for the
 // last words before handing a moment over.
-const GAP_MS = 2400, OVERLAP_MS = 500, LATE_WORDS_MS = 650;
+export const GAP_MS = 2400;
+const OVERLAP_MS = 500, LATE_WORDS_MS = 650;
 export class LiveDialogue {
 	private readonly lines = { user: { text: "", end: 0 }, assistant: { text: "", end: 0 } };
-	private readonly pending = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly pending = new Set<string>();
 	constructor(
 		private caption: (role: Speech["role"], text: string, fresh: boolean) => void,
 		private delegate: (id: string) => void,
@@ -86,16 +87,8 @@ export class LiveDialogue {
 
 	request(id: string) {
 		if (this.pending.has(id)) return;
-		const timer = setTimeout(() => { this.pending.delete(id); this.delegate(id); }, LATE_WORDS_MS);
-		timer.unref?.();
-		this.pending.set(id, timer);
-	}
-
-	clear() {
-		for (const timer of this.pending.values()) clearTimeout(timer);
-		this.pending.clear();
-		this.lines.user = { text: "", end: 0 };
-		this.lines.assistant = { text: "", end: 0 };
+		this.pending.add(id);
+		setTimeout(() => { this.pending.delete(id); this.delegate(id); }, LATE_WORDS_MS).unref?.();
 	}
 }
 

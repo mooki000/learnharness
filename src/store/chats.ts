@@ -16,6 +16,7 @@ import type { ChatStore, ChatWriteOptions } from "../core/ports.ts";
 import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import { MAX_LIVE_TRANSCRIPT_ENTRIES, type LiveTranscriptEntry } from "../core/contracts/live.ts";
+import { newestVoiceTurns } from "../core/live-note.ts";
 import { sameAntigravityResume, validAntigravityResume, type AntigravityResumeReference, type StoredChatRecord, type StoredSideChatThread } from "../core/antigravity-resume.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
@@ -410,6 +411,8 @@ function updateLiveTranscript(
 ): LiveTranscriptEntry[] | null {
 	const record = getStoredChat(id);
 	if (!record) return null;
+	// The tutor is told of what is said from now on, not of calls it never heard about.
+	record.liveSeen ??= newestVoiceTurns(record.liveTranscript ?? []);
 	const next = update(record.liveTranscript ?? []);
 	const capped = next.length > MAX_LIVE_TRANSCRIPT_ENTRIES
 		? next.slice(next.length - MAX_LIVE_TRANSCRIPT_ENTRIES)

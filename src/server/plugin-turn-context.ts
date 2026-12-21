@@ -13,9 +13,6 @@
  * open wakes no turn and carries nothing. It is deliberately not asked for steers, retries
  * or continuations.
  *
- * Input that was spoken in Live Voice carries `live: true` in what the plugin is asked, so a
- * plugin can tell a spoken turn from a typed one. It is not stored with the message.
- *
  * For an answer the plugin is also told what was answered (`answer`), so its background can
  * be about that answer, for example what it remembers of the same mistake. The answer is not
  * in the session record yet when the plugin is asked.

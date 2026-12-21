@@ -190,6 +190,9 @@ function buildQuestionDataFromPending(pending: { toolCallId: string; tool: strin
 function matchSingleOption(spoken: string, options: QuizOption[], optionOrder?: Record<string, number>): QuizOption | null {
 	const norm = normalizeMatchText(spoken);
 	if (!norm) return null;
+	// Their own words first: an option may read "3" or "わかりません".
+	const exact = options.filter((opt) => normalizeMatchText(opt.label) === norm || normalizeMatchText(opt.value) === norm);
+	if (exact.length === 1) return exact[0]!;
 
 	const letters = optionOrder ? Object.keys(optionOrder) : undefined;
 	if (letters && letters.length === options.length) {
@@ -199,30 +202,20 @@ function matchSingleOption(spoken: string, options: QuizOption[], optionOrder?: 
 			if (idx >= 0) return options[idx]!;
 		}
 	}
-	const numMatch = /^(?:(?:option|choice|number|answer|#)\s+)?(\d+)(?:\s*番)?$/i.exec(norm);
-	if (numMatch) {
-		const idx = Number(numMatch[1]) - 1;
-		if (idx >= 0 && idx < options.length) return options[idx]!;
-	}
-
-	const exact = options.filter((opt) => normalizeMatchText(opt.label) === norm || normalizeMatchText(opt.value) === norm);
-	if (exact.length === 1) return exact[0]!;
-	return null;
+	// A bare number is a place in the list only on a card that numbers its options.
+	const place = /^(?:(option|choice|number|answer|#)\s*)?(\d+)\s*(番)?$/i.exec(norm);
+	return place && (place[1] || place[3] || !letters) ? options[Number(place[2]) - 1] ?? null : null;
 }
 
-/** A spoken answer to the open built-in question, as the input the card itself would send.
- * Undefined when nothing like that is open or no option was named: never guess an answer. */
+/** A spoken choice for the open built-in question, as the input the card itself would send.
+ * Undefined when no such question is open or no option was named: never guess an answer. */
 export function resolveSpokenInput(messages: readonly LhMessage[], spokenText: string): Extract<ChatInput, { type: "answer" }> | undefined {
 	const pending = danglingQuestionOf(messages);
 	const question = pending && buildQuestionDataFromPending(pending);
-	if (!question) return;
+	if (!question || question.mode === "text") return;
 	const spoken = spokenText.trim();
-	const request: AnswerRequest | undefined = DONT_KNOW_PATTERN.test(spoken) ? { dontKnow: true }
-		: question.mode === "text" ? { text: spoken }
-			: (() => {
-				const chosen = question.mode === "multi-select" ? matchMultipleOptions(spoken, question.options, question.optionOrder) : [matchSingleOption(spoken, question.options, question.optionOrder)];
-				return chosen?.[0] ? { values: chosen.map((option) => option!.value) } : undefined;
-			})();
+	const chosen = question.mode === "multi-select" ? matchMultipleOptions(spoken, question.options, question.optionOrder) : [matchSingleOption(spoken, question.options, question.optionOrder)];
+	const request: AnswerRequest | undefined = chosen?.[0] ? { values: chosen.map((option) => option!.value) } : DONT_KNOW_PATTERN.test(spoken) ? { dontKnow: true } : undefined;
 	return request && { type: "answer", toolCallId: pending.toolCallId, answer: buildAnswer(question, request, pending.tool) };
 }
 

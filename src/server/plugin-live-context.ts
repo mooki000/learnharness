@@ -1,9 +1,9 @@
 /**
  * FORK EXTENSION (not part of the upstream plugin API): what plugins know about a call.
  *
- * `liveContext { chatId, open? }` is asked once when a Live Voice call starts and may answer
- * `{ text, profile? }`: how to talk with this learner, and what they know. `open` says that a
- * question is waiting on screen, so the note must hold nothing that could give it away.
+ * `liveContext { chatId }` is asked once when a Live Voice call starts and may answer
+ * `{ text, profile? }`: how to talk with this learner, and what they know. It must hold nothing
+ * that could give away a question, neither the open one nor one that may come during the call.
  * `liveEnded { chatId, turns }` tells it what was said once the call is over.
  *
  * A plugin without the operation, one that fails, one that answers something else and one
@@ -19,7 +19,6 @@ const PROFILE_MAX_CHARS = 4800;
 
 export interface LiveContextInput {
 	chatId: string;
-	open?: true;
 }
 interface LiveContextHost {
 	list(): Pick<PluginInfo, "id" | "enabled" | "status">[];

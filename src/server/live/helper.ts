@@ -16,11 +16,13 @@ import { providerKeyPresent } from "../keys.ts";
 import { refreshConnectionCatalog } from "../model-catalog.ts";
 import { effectiveSettings, stores } from "../stores.ts";
 
-const say = z.string().trim().max(600).default("");
+// Too long is cut, never refused: the learner has already heard that something is coming.
+const say = z.unknown().transform((value) => typeof value === "string" ? value.trim().slice(0, 600) : "");
+const words = (max: number) => z.string().transform((value) => value.trim().slice(0, max)).pipe(z.string().min(1));
 const DecisionSchema = z.discriminatedUnion("action", [
 	z.object({ action: z.literal("reply"), say }),
-	z.object({ action: z.literal("exercise"), request: z.string().trim().min(1).max(400), when: z.enum(["now", "next"]).catch("next"), say }),
-	z.object({ action: z.literal("answer"), answer: z.string().trim().min(1).max(200), say }),
+	z.object({ action: z.literal("exercise"), request: words(400), when: z.enum(["now", "next"]).catch("next"), say }),
+	z.object({ action: z.literal("answer"), answer: words(200), say }),
 	z.object({ action: z.literal("ignore") }),
 ]);
 export type LiveDecision = z.infer<typeof DecisionSchema>;
@@ -61,12 +63,17 @@ export async function decide(record: ChatRecord, call: readonly LiveTranscriptEn
 	if (isSubscriptionProvider(conversation.provider)) await refreshConnectionCatalog(conversation.provider);
 	if (!providerKeyPresent(conversation.provider)) throw new Error("The tutor's model is not connected.");
 	const engine = piEngineForSpec({ ...conversation, thinkingLevel: "low" }, false);
-	const moment = `<call>\n${spoken(call)}\n</call>\n\n${open ? `Open on screen, not answered: ${open}` : "No question is open on screen."}`;
+	const moment = [
+		`<call>\n${spoken(call)}\n</call>`,
+		open ? `Open on screen, not answered: ${open}` : "No question is open on screen.",
+		record.liveRequest ? `Already asked for, and coming after what is open now: ${record.liveRequest.request}` : "",
+	].filter(Boolean).join("\n\n");
 	let lesson = sideChatLessonDocument(projectNativePoseMessages(record), record.tree);
 	const room = promptBudget(engine.model.contextWindow, engine.model) * 3 - INSTRUCTIONS.length - moment.length;
 	if (engine.model.contextWindow > 0 && lesson.length > room) lesson = lesson.slice(-Math.max(0, room));
 	const id = randomUUID();
-	const result = await streamSideAnswer({ engine, instructions: INSTRUCTIONS, turns: [{ role: "user", text: `<lesson>\n${lesson}\n</lesson>\n\n${moment}` }], signal, chatId: record.id, runId: id });
+	// The lesson stands before everything that changes from one question to the next, so providers can reuse it.
+	const result = await streamSideAnswer({ engine, instructions: `${INSTRUCTIONS}\n\n<lesson>\n${lesson}\n</lesson>`, turns: [{ role: "user", text: moment }], signal, chatId: record.id, runId: id });
 	if (result.usage) {
 		stores.chatStore.appendTurnUsage(record.id, { id, messageId: id, at: new Date().toISOString(), model: `${engine.model.provider}:${engine.model.id}`, steps: [{
 			inputTokens: result.usage.input, outputTokens: result.usage.output, cacheReadTokens: result.usage.cacheRead,

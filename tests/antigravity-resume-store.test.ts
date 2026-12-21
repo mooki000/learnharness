@@ -85,7 +85,7 @@ test("a live transcript save preserves both native resumes and keeps private fie
 	const before = chatStore.getChat(chat.id)!;
 	const entry = { role: "user" as const, turn: 1, text: "A spoken question", final: true };
 	chatStore.updateLiveTranscript(chat.id, entries => [...entries, entry]);
-	assert.deepEqual(chatStore.getChat(chat.id), { ...before, liveTranscript: [entry] });
+	assert.deepEqual(chatStore.getChat(chat.id), { ...before, liveTranscript: [entry], liveSeen: { user: 0, assistant: 0 } });
 	assert.deepEqual(chatStore.getSideAntigravityResume(chat.id, thread.id), reference);
 	const summary = chatStore.listChats().find(item => item.id === chat.id)!;
 	assert.deepEqual(summary.settings, settings);
