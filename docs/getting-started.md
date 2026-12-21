@@ -61,7 +61,7 @@ Use the microphone or **Mod+D** to start and stop. Review the text before sendin
 
 Use **Settings → Agent → Tools → Session tools** to control whether the main tutor can search saved sessions. Searches are read-only. Turning this off stops new searches, not use of excerpts already in the conversation.
 
-**Session Notes** is optional. Enable it in **Settings → Core plugins**, then choose **Open Notes** in a saved session. The Markdown note saves automatically and stays separate from the transcript.
+**Session Notes** is optional. Enable it in **Settings → Core plugins**, then choose **Open Notes** in a saved session. The Markdown note saves automatically. The tutor gets a notice when the saved note changes, not the text itself. Ask “Quiz me on my notes” to read them or “Add this example to my notes” to append. You can start a request with `/note` to make it explicit. The tools are limited to this session. Text read or appended by the tutor may remain in the conversation's tool history.
 
 **Settings → Appearance → Show agent activity** reveals tool calls and agent thinking. By default the transcript keeps just lesson content and a temporary working cue. Turn on **Start expanded → Agent thinking** as well to inspect individual steps rather than grouped activity.
 

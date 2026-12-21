@@ -55,6 +55,19 @@ function fixture(t: TestContext) {
 }
 const turn = (chatId = "chat-one", agent: PluginToolContext["agent"] = "teacher"): PluginToolContext => ({ chatId, agent });
 
+test("an input-scoped plugin can distinguish a fresh request from a continuation of the same chat", async t => {
+	const f = fixture(t); f.plugin();
+	await f.host.initialize();
+	const ctx = await f.context();
+	ctx.registerTools({ agents: ["teacher"], create(context) {
+		return [native("inspect_input", async () => textResult(context.learnerMessageId ?? "no request"))];
+	} });
+	const open = f.host.agentContributions({ ...turn(), learnerMessageId: "new-input" }, []);
+	const follow = f.host.agentContributions(turn(), []);
+	assert.deepEqual(await open.tools[0]!.execute("read", {}), textResult("new-input"));
+	assert.deepEqual(await follow.tools[0]!.execute("read", { learnerMessageId: "new-input" }), textResult("no request"));
+});
+
 test("registrations copy explicit role targets, unregister idempotently, and stay activation-owned", async t => {
 	const f = fixture(t); f.plugin();
 	await f.host.initialize(); assert.deepEqual(f.host.agentContributions(turn(), []), { instructions: [], tools: [] });

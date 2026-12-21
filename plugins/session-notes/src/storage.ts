@@ -4,7 +4,7 @@ export interface NoteSnapshot {
   revision: string | null;
 }
 
-export type SaveResult = { status: "saved"; revision: NoteSnapshot["revision"] } | { status: "conflict" };
+export type SaveResult = { status: "saved"; revision: NoteSnapshot["revision"]; additions?: string[] } | { status: "conflict" };
 
 export interface NoteStorage {
   read(sessionId: string): Promise<NoteSnapshot>;

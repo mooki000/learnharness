@@ -1220,7 +1220,9 @@ transactional. Write derived feature data to plugin state, never core learning f
 `registerInstructions({agents, text})` and `registerTools({agents, create(context)})`
 are additive contributions targeting `prober`, `teacher` and/or `practice`. They do not
 replace host prompts, model settings or built-in tools. Each matching turn gets one
-fresh native Pi loadout with frozen `{chatId, agent}`; the host saves calls/results.
+fresh native Pi loadout with frozen `{chatId, agent, learnerMessageId?}`; the host saves calls/results.
+On a new learner message, `learnerMessageId` identifies that message in the saved session.
+Answers, retries, continuations and background requests do not grant a new learner message.
 Instruction text composes into the system prompt, not separate transcript messages.
 
 Use distinctive native tool names: 1–64 provider-safe letters/digits/underscores/hyphens,

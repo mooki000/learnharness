@@ -130,6 +130,9 @@ export interface PluginInstructions {
 export interface PluginToolContext {
 	readonly chatId: string;
 	readonly agent: PluginAgentKind;
+	/** ID of the fresh learner message admitted for this turn, if any.
+	 * Absent for retries, continuations, answers and background work. */
+	readonly learnerMessageId?: string;
 }
 /** A fresh native Pi loadout per conversation turn; no private app imports. */
 export interface PluginTools {

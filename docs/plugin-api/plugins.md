@@ -2524,6 +2524,7 @@ Public SDK type, exported as `PluginToolContext`. Import with `import type`; the
 export interface PluginToolContext {
     readonly chatId: string;
     readonly agent: PluginAgentKind;
+    readonly learnerMessageId?: string;
 }
 ```
 
@@ -2533,6 +2534,7 @@ export interface PluginToolContext {
 
 - [chatId](#plugintoolcontext-chatid)
 - [agent](#plugintoolcontext-agent)
+- [learnerMessageId](#plugintoolcontext-learnermessageid)
 
 ### PluginToolContext chatId
 
@@ -2544,6 +2546,15 @@ readonly chatId: string;
 
 ```ts
 readonly agent: PluginAgentKind;
+```
+
+### PluginToolContext learnerMessageId
+
+ID of the fresh learner message admitted for this turn, if any.
+Absent for retries, continuations, answers and background work.
+
+```ts
+readonly learnerMessageId?: string;
 ```
 
 ## PluginToolRenderer

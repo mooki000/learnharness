@@ -854,8 +854,14 @@ export async function handleChatInput(
 		return agentMessages.slice(0, boundary).filter(message => (message as { role: string }).role !== "system").length;
 	};
 	const requiredBatch = nativeAcp ? nativeAnswerBatch(record.messages, input, appends) : undefined;
+	// Bind only a newly admitted learner message, never the last user text
+	// found by scanning history on a retry, answer or background wake.
+	const learnerMessageId = input.type === "text" ? appends.at(-1)?.id : undefined;
+	const contributions = pluginContributions;
 	const agentOpts: AgentBuildOptions = {
-		pluginContributions,
+		pluginContributions: contributions && learnerMessageId
+			? (context, reserved) => contributions({ ...context, learnerMessageId }, reserved)
+			: contributions,
 		engine,
 		callPurpose,
 		requestCycle,

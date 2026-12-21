@@ -10,6 +10,12 @@ Notes autosave after 500 ms without edits and request a save immediately when yo
 
 When a save detects that the file has changed, it keeps your draft instead of overwriting the saved note. **Copy draft** recovers the unsaved Markdown; **Load saved note** asks before replacing your draft and does not write to the file. The host serializes comparisons and writes across its own windows. Atomic file replacement is not a compare-and-swap against external editors or separate host processes.
 
+## Working with the tutor
+
+With Session Notes enabled, the tutor gets a short notice on the next message or answer after the saved note changes. The notice contains no notebook text. Ask “Quiz me on my notes” to have the tutor read saved text, or “Add the corrections from this exercise to my notes” to append a Markdown block. You can also start your message with `/note`, for example `/note 帰る with a short example`. If a request is unclear, send a fresh `/note` request. The tutor cannot replace or delete text through the notebook tools.
+
+The tools use the current saved session only. An open panel refreshes when the tutor adds something. An overlapping unsaved edit keeps the addition; unrelated edits still trigger conflict recovery. Read excerpts and requested additions go to the model and can remain in chat history like other tool calls. Disabling the plugin stops new notices and notebook tool calls; it does not erase previous messages or restrict the app's separate file access.
+
 ## Develop against a matching host
 
 From a LearnHarness 0.9.0 or later checkout, run `npm run plugins:setup` and `npm run plugins:build-core`. The app uses the staged `core-plugins/session-notes/` package, disabled until explicitly enabled. Notes live under `<learning data>/core-plugin-data/session-notes/`. The app does not import data from old Community copies. Use a scratch learning-data directory for development; do not install this reserved ID as a Community plugin. See [the plugin authoring guide](../../docs/plugin-authoring.md#package-and-installation) for the package layout.

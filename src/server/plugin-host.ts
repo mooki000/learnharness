@@ -1024,7 +1024,8 @@ export function createPluginHost(deps: PluginHostDependencies) {
 		assertOpen();
 		if (!initialized) throw new PluginHostError(503, "Plugin host is not initialized");
 		if (!context || typeof context.chatId !== "string" || !context.chatId.trim() || !agentKinds.includes(context.agent)) throw new PluginHostError(400, "Invalid plugin tool context");
-		const turn = Object.freeze({ chatId: context.chatId, agent: context.agent });
+		const turn = Object.freeze({ chatId: context.chatId, agent: context.agent,
+			...(context.learnerMessageId ? { learnerMessageId: context.learnerMessageId } : {}) });
 		const names = new Set(reservedToolNames);
 		const result: PluginAgentContributions = { instructions: [], tools: [] };
 		// Capture ALL registration lists before any factory can change registrations.

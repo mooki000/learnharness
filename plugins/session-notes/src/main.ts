@@ -147,6 +147,15 @@ export function activate(ctx: PluginFrontendContext): void {
     if (dirty) window.addEventListener("beforeunload", beforeUnload);
     else window.removeEventListener("beforeunload", beforeUnload);
   });
+  const refresh = (id?: string) => {
+    void notes.refresh(id).catch(() => {
+      if (!ctx.signal.aborted) console.warn("Session Notes could not refresh. Reopen Notes to see the latest additions.");
+    });
+  };
+  ctx.onNotification(({ topic, data }) => {
+    if (topic === "tutor-appended" && typeof data === "string") refresh(data);
+  });
+  ctx.onResync(() => refresh());
   const earlyFlush = () => { if (document.visibilityState === "hidden") notes.flushPending(); };
   document.addEventListener("visibilitychange", earlyFlush, { signal: ctx.signal });
   window.addEventListener("pagehide", notes.flushPending, { signal: ctx.signal });

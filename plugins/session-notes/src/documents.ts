@@ -40,6 +40,7 @@ export class NoteDocument {
   private additions: string[] = [];
   private listeners = new Set<Listener>();
   private loading: Promise<void> | null = null;
+  private refreshId = 0;
   private writing: Promise<void> | null = null;
   private cancelTimer: (() => void) | null = null;
   private error: DocumentState["error"] = null;
@@ -102,6 +103,24 @@ export class NoteDocument {
     return this.loading = Promise.resolve().then(read);
   }
 
+  /** Notifications carry no note text. Never adopt a read over an edit,
+   * a newer notification or an existing save/recovery operation. */
+  async refresh(): Promise<void> {
+    const request = ++this.refreshId;
+    const pending = this.writing ?? this.loading;
+    if (pending) await pending.catch(() => {});
+    const version = this.version;
+    const current = () => request === this.refreshId && !this.signal.aborted && this.listeners.size > 0 &&
+      !this.dirty && !this.error && version === this.version && !this.writing;
+    if (!current()) return;
+    const next = await this.storage.read(this.id);
+    if (!current() || next.revision === this.revision) return;
+    if (this.text !== null && !next.text.startsWith(this.text)) this.reset++;
+    this.text = next.text;
+    this.revision = next.revision;
+    this.publish();
+  }
+
   edit(text: string): void {
     if (this.signal.aborted || this.text === null || this.text === text) return;
     this.text = text;
@@ -145,6 +164,12 @@ export class NoteDocument {
           this.revision = result.revision;
           this.saved = captured.version;
           if (this.requested === captured || this.requested?.version === this.saved) this.requested = null;
+          if (result.additions?.length) {
+            // The server merged a racing tutor addition into this save.
+            // Carry it forward into newer keystrokes and any queued save.
+            this.text = result.additions.reduce(appendParagraph, this.text!);
+            if (this.requested) this.requested.text = result.additions.reduce(appendParagraph, this.requested.text!);
+          }
           this.error = null;
         }
       } finally {
@@ -214,6 +239,10 @@ export function createDocuments(storage: NoteStorage, signal: AbortSignal, sched
     return document;
   }
   return Object.assign(open, {
+    refresh(id?: string) {
+      const active = id === undefined ? [...documents.values()] : [documents.get(id)];
+      return Promise.all(active.map(note => note?.refresh()));
+    },
     flushPending() {
       if (signal.aborted) return;
       for (const document of documents.values()) if (document.dirty) void document.flush().catch(() => {});

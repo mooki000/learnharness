@@ -2,8 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
-import type { PluginBackendContext } from "learnharness-plugin-api";
+import type { ChatRecord, PluginBackendContext } from "learnharness-plugin-api";
+import { appendParagraph } from "./documents.ts";
 import type { NoteSnapshot, SaveResult } from "./storage.ts";
+import { registerTutor } from "./tutor.ts";
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const revisionOf = (content: Uint8Array) => createHash("sha256").update(content).digest("hex");
@@ -35,8 +37,9 @@ async function readFile(file: string): Promise<NoteSnapshot> {
   }
 }
 
-type Context = Pick<PluginBackendContext, "dataDirectory" | "signal" | "handle"> & {
+type Context = Pick<PluginBackendContext, "dataDirectory" | "signal" | "handle" | "registerInstructions" | "registerTools"> & {
   learning: Pick<PluginBackendContext["learning"], "getSession">;
+  events: Pick<PluginBackendContext["events"], "emit">;
 };
 
 export function activate(ctx: Context): () => Promise<void> {
@@ -45,59 +48,98 @@ export function activate(ctx: Context): () => Promise<void> {
   function requireActive() {
     if (disposed || ctx.signal.aborted) throw new Error("Session Notes is disabled.");
   }
+  // Only known, uninterrupted tutor appends can be merged into a stale
+  // editor save. A restart, another editor or an external edit fails closed.
+  const additions: { id: string; before: string | null; after: string; text: string }[] = [];
   function requireSession(id: string) {
     requireActive();
     const saved = ctx.learning.getSession(id);
     if (!saved || saved.id !== id || (saved.kind !== undefined && saved.kind !== "teach" && saved.kind !== "practice")) {
       throw new Error("Notes are only available for saved teaching and practice sessions.");
     }
+    return saved;
   }
-  function ordered<T>(sessionId: string, operation: (file: string) => Promise<T>): Promise<T> {
+  function ordered<T>(sessionId: string, operation: (file: string, record: ChatRecord) => Promise<T>): Promise<T> {
     requireActive();
+    args({ sessionId }, ["sessionId"]);
     const key = sessionId.toLowerCase(); // Serialize aliases even on case-insensitive file systems.
-    const job = (pending.get(key) ?? Promise.resolve()).catch(() => {}).then(() => {
-      requireSession(sessionId);
-      return operation(path.join(ctx.dataDirectory, `${sessionId}.md`));
-    });
+    const job = (pending.get(key) ?? Promise.resolve()).catch(() => {}).then(() =>
+      operation(path.join(ctx.dataDirectory, `${sessionId}.md`), requireSession(sessionId)));
     pending.set(key, job);
     const forget = () => { if (pending.get(key) === job) pending.delete(key); };
     void job.then(forget, forget);
     return job;
   }
-  const read = ctx.handle("read-note", input => {
-    const { sessionId } = args(input, ["sessionId"]);
-    return ordered(sessionId, readFile);
+  async function commit(id: string, file: string, prior: NoteSnapshot, text: string, signal?: AbortSignal) {
+    const bytes = Buffer.from(text);
+    const temporary = path.join(ctx.dataDirectory, `.note-${randomUUID()}.tmp`);
+    const stage = await open(temporary, "wx", 0o600);
+    try {
+      try { await stage.writeFile(bytes); } finally { await stage.close(); }
+      if ((await readFile(file)).revision !== prior.revision) return { status: "conflict" as const };
+      requireSession(id);
+      signal?.throwIfAborted();
+      await rename(temporary, file);
+    } finally { await rm(temporary, { force: true }); }
+    return { status: "saved" as const, revision: revisionOf(bytes) };
+  }
+  const view = (id: string, signal?: AbortSignal) => ordered(id, async (file, record) => {
+    signal?.throwIfAborted();
+    const snapshot = await readFile(file);
+    requireActive();
+    signal?.throwIfAborted();
+    return { snapshot, record };
   });
+  const tutor = registerTutor(ctx, {
+    view,
+    append: (id, text, authorized, signal) => ordered(id, async (file, record) => {
+      signal?.throwIfAborted();
+      if (!authorized(record)) return "denied";
+      const prior = await readFile(file);
+      requireActive();
+      signal?.throwIfAborted();
+      const result = await commit(id, file, prior, appendParagraph(prior.text, text), signal);
+      if (result.status === "conflict") return "conflict";
+      additions.push({ id, before: prior.revision, after: result.revision, text });
+      if (additions.length > 32) additions.shift();
+      ctx.events.emit("tutor-appended", id);
+      return "saved";
+    }),
+  });
+  const read = ctx.handle("read-note", async input => (await view(args(input, ["sessionId"]).sessionId)).snapshot);
   const save = ctx.handle("save-note", input => {
     const { sessionId, text, expected } = args(input, ["sessionId", "text", "expected"]);
     if (typeof text !== "string" || /[\uD800-\uDFFF]/u.test(text) ||
       (expected !== null && (typeof expected !== "string" || !/^[a-f0-9]{64}$/.test(expected)))) {
-      throw new Error("Expected note text and a valid note revision.");
+      throw new Error("Expected valid note text and a valid note revision.");
     }
     return ordered(sessionId, async (file): Promise<SaveResult> => {
-      const content = Buffer.from(text, "utf8");
-      const revision = revisionOf(content);
       const prior = await readFile(file);
-      // An identical retry (such as a lost reply) needs no second write.
-      if (prior.revision === revision) return { status: "saved", revision };
-      if (prior.revision !== expected) return { status: "conflict" };
-      if (prior.revision === null && text === "") return { status: "saved", revision: null };
+      if (prior.text === text) return { status: "saved", revision: prior.revision };
+      const merge: string[] = [];
+      let revision = prior.revision;
+      if (revision !== expected) {
+        for (let i = additions.length - 1; i >= 0; i--) {
+          const item = additions[i]!;
+          if (item.id !== sessionId) continue;
+          if (item.after !== revision) break;
+          merge.unshift(item.text);
+          revision = item.before;
+          if (revision === expected) break;
+        }
+        if (revision !== expected) return { status: "conflict" };
+      }
       requireActive();
-      const temporary = path.join(ctx.dataDirectory, `.note-${randomUUID()}.tmp`);
-      const stage = await open(temporary, "wx", 0o600);
-      try {
-        try { await stage.writeFile(content); } finally { await stage.close(); }
-        if ((await readFile(file)).revision !== expected) return { status: "conflict" };
-        requireSession(sessionId);
-        await rename(temporary, file);
-        return { status: "saved", revision };
-      } finally { await rm(temporary, { force: true }); }
+      const result = await commit(sessionId, file, prior, merge.reduce(appendParagraph, text));
+      if (result.status === "conflict") return result;
+      for (let i = additions.length - 1; i >= 0; i--) if (additions[i]!.id === sessionId) additions.splice(i, 1);
+      return merge.length ? { ...result, additions: merge } : result;
     });
   });
   return async () => {
     if (disposed) return;
     disposed = true;
-    read(); save();
+    tutor(); read(); save();
     await Promise.allSettled(pending.values());
   };
 }

@@ -84,6 +84,57 @@ test("autosave waits for 500 ms of inactivity; close flushes only its session an
   assert.equal(f.writes.length, 3);
 });
 
+test("refresh updates the open note only; delayed reads never replace new keystrokes", async () => {
+  const f = fixture();
+  const panel = f.mount("teach");
+  await turn();
+  f.snapshots.set("teach", { text: "tutor text", revision: "r1" });
+  await f.open.refresh("teach");
+  assert.equal(panel.state().text, "tutor text");
+  assert.equal(f.writes.length, 0);
+  const delayed = deferred<NoteSnapshot>();
+  f.setRead(() => delayed.promise);
+  const pending = f.open.refresh();
+  panel.note.edit("unsaved typing");
+  delayed.resolve({ text: "stale read", revision: "r2" });
+  await pending;
+  assert.equal(panel.state().text, "unsaved typing");
+  assert.equal(panel.state().dirty, true);
+  await panel.note.flush();
+  assert.equal(f.writes[0]?.expected, "r1");
+  panel.close();
+});
+
+test("a tutor append merged during a slow save survives queued edits and the next autosave", async () => {
+  const gate = deferred<void>(), scope = new AbortController();
+  const writes: string[] = [];
+  const open = createDocuments({ async read() { return { text: "base", revision: "start" }; },
+    async save(_id, text) {
+      writes.push(text);
+      if (writes.length === 1) {
+        await gate.promise;
+        return { status: "saved", revision: "merged", additions: ["example"] };
+      }
+      return { status: "saved", revision: "final" };
+    } }, scope.signal);
+  const doc = open("teach");
+  let state!: DocumentState;
+  const off = doc.observe(value => { state = value; });
+  await turn();
+  doc.edit("first");
+  const saving = doc.flush();
+  doc.edit("second");
+  const next = doc.flush();
+  doc.edit("third");
+  gate.resolve();
+  await Promise.all([saving, next]);
+  assert.equal(state.text, "third\n\nexample");
+  assert.equal(state.dirty, true);
+  await doc.flush();
+  assert.deepEqual(writes, ["first", "second\n\nexample", "third\n\nexample"]);
+  off();
+});
+
 test("early flush starts loaded saves immediately and the window stays dirty until all saves succeed", async () => {
   const f = fixture();
   const a = f.mount("teach"), b = f.mount("practice"); await turn();
