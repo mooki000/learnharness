@@ -479,6 +479,22 @@ it("legacy unprovided scopes ignore their containing dialog, but reject hidden f
 	get("own").hidden = true; assert.equal(isInteractionScopeEligible(get("own")), false);
 });
 
+it("Enter reaches a question that opened after the page did: the page's own Enter waits until it has something to send", async () => {
+	const f = fixture(), calls: string[] = [];
+	function Question({ scope }: { scope: React.RefObject<HTMLDivElement | null> }) { useEnterSubmits(() => { calls.push("question"); }, scope); return null; }
+	function Page({ open, next }: { open: boolean; next: boolean }) {
+		const scope = useRef<HTMLDivElement>(null);
+		useEnterSubmits(() => { calls.push("next"); }, scope, next);
+		return <div ref={scope} data-testid="page" tabIndex={-1}>{open && <Question scope={scope} />}</div>;
+	}
+	await f.render(<Page open={false} next={false} />);
+	await f.render(<Page open next={false} />);
+	await f.key(get("page"), "Enter");
+	await f.render(<Page open={false} next />);
+	await f.key(get("page"), "Enter");
+	assert.deepEqual(calls, ["question", "next"]);
+});
+
 it("panel keys are local to the active companion; hidden origins never claim main submit, Tab, dictation or Escape", async () => {
 	const f = fixture(), calls = { submits: 0, fields: 0, dictation: 0, plugin: 0, closes: 0, aborts: 0, sidebar: 0 };
 	function Main() {

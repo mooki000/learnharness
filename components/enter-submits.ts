@@ -74,12 +74,15 @@ export function toolPayloadOwnsEnter(el: HTMLElement | null): boolean {
 }
 
 /** Mount-scoped: while the dock is mounted (a problem/question is active),
- *  plain Enter submits unless a focused control owns it. */
-export function useEnterSubmits(submit: () => void, scopeRef?: RefObject<HTMLElement | null>): void {
+ *  plain Enter submits unless a focused control owns it. `enabled` is false
+ *  while there is nothing to submit: the first listener takes the key, so one
+ *  that is always there would keep it from a question that opens later. */
+export function useEnterSubmits(submit: () => void, scopeRef?: RefObject<HTMLElement | null>, enabled = true): void {
 	const controller = useOptionalInteractionLayers();
 	const submitRef = useRef(submit);
 	submitRef.current = submit;
 	useEffect(() => {
+		if (!enabled) return;
 		const onKey = (e: KeyboardEvent) => {
 			if (e.key !== "Enter" || e.defaultPrevented || rightPanelOrigin(e.target) || pluginQuestionKeySuppressed(e) || composingQuestionKey(e)) return;
 			if (!isInteractionScopeEligible(scopeRef ? scopeRef.current : document.body, controller)) return;
@@ -92,5 +95,5 @@ export function useEnterSubmits(submit: () => void, scopeRef?: RefObject<HTMLEle
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [controller, scopeRef]);
+	}, [controller, scopeRef, enabled]);
 }

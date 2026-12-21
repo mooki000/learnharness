@@ -1321,11 +1321,10 @@ export function Chat({
 	 * keyboard-first): the move-on must not require composer focus. The
 	 * window-level Enter (typing surfaces and buttons excluded — a
 	 * focused composer/button keeps its own lane, so no double fire)
-	 * fires the signal from body focus, a scroll, anywhere. sendNext
-	 * self-guards on nextReady, so the listener is inert outside the
-	 * pause — the dock-mounted listeners are gone by then (docks unmount
-	 * when nothing is active; the two never overlap). */
-	useEnterSubmits(sendNext, sessionFindScopeRef);
+	 * fires the signal from body focus, a scroll, anywhere. It listens
+	 * only in the pause — the dock-mounted listeners are gone by then
+	 * (docks unmount when nothing is active; the two never overlap). */
+	useEnterSubmits(sendNext, sessionFindScopeRef, nextReady);
 
 	const syncFromServer = useCallback(async () => {
 		const record = await readRecord().catch(() => undefined);
