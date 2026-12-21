@@ -26,7 +26,7 @@ import {
 	ConversationEmptyState,
 	ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import { MessageResponse } from "@/components/ai-elements/message";
 import { PathText } from "@/components/file-path-chip";
 import { AssistantParts } from "@/components/assistant-parts";
 import { Shimmer } from "@/components/ai-elements/shimmer";
@@ -660,11 +660,12 @@ export function Chat({
 	const [readingThinkingSeed, setReadingThinkingSeed] = useState({ questionId: null as string | null, value: "", revision: 0 });
 	const readingThinkingRef = useRef("");
 
-	const { expandByDefault } = useAppearance().appearance;
+	const { expandByDefault, showAgentActivity } = useAppearance().appearance;
 	useEffect(() => {
 		const unsubscribes = DISCLOSURE_KINDS.map((kind) => {
 			const event = kbdEventForChat(DISCLOSURES[kind].action);
 			const onToggle = (request: Event) => {
+				if (kind === "agentThinking" && !showAgentActivity) return;
 				if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
 				request.preventDefault();
 				toggleAllDisclosures(kind, expandByDefault[kind]);
@@ -675,7 +676,7 @@ export function Chat({
 		return () => {
 			for (const unsubscribe of unsubscribes) unsubscribe();
 		};
-	}, [controller, expandByDefault]);
+	}, [controller, expandByDefault, showAgentActivity]);
 	const applyReadingThinking = useCallback((v: string) => {
 		readingThinkingRef.current = v;
 	}, []);
@@ -1936,10 +1937,11 @@ export function Chat({
 												<SubmittedImages images={m.parts.filter((part) => part.type === "image").map(part => ({ type: "image" as const, data: part.data as string, mimeType: part.mimeType as string }))} />
 											</div>
 									) : (
-									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
-									<MessageContent className="w-full">
 										<AssistantParts
 											parts={m.parts}
+											showAgentActivity={showAgentActivity}
+											older={mi < newestTurnFrom}
+											footer={renderSideEntry(sideEntries.get(m.id)?.get(m.parts.length))}
 											streaming={status === "streaming" && !error && mi === messages.length - 1}
 											teachStep={teachStep}
 											sideEntries={sideEntries.get(m.id)}
@@ -1978,7 +1980,7 @@ export function Chat({
 													case "step-start":
 														return <Fragment key={`step-${pi}`}>
 															{renderSideEntry(sideEntries.get(m.id)?.get(pi))}
-															{teachStep === pi ? <PhaseDivider phase="teach" /> : pi > 0 ? <Separator className="my-3" /> : null}
+															{teachStep === pi ? <PhaseDivider phase="teach" /> : showAgentActivity && pi > 0 ? <Separator className="my-3" /> : null}
 														</Fragment>;
 													case "data-plan-block":
 														// The plan in the chat (wave 4): a frozen snapshot
@@ -2014,15 +2016,12 @@ export function Chat({
 													default: {
 														// Built-in presentation stays authoritative; plugin renderers
 														// extend only the generic native-tool fallback slot.
-														if (part.type.startsWith("tool-")) return <ToolPartRenderer key={pi} part={part} />;
+														if (part.type.startsWith("tool-")) return <ToolPartRenderer key={pi} part={part} showAgentActivity={showAgentActivity} />;
 														return null;
 													}
 												}
 											}}
 										/>
-										</MessageContent>
-										{m.role === "assistant" && renderSideEntry(sideEntries.get(m.id)?.get(m.parts.length))}
-									</Message>
 									)}
 								</Fragment>
 							);
@@ -2035,9 +2034,9 @@ export function Chat({
 							    submitted SYNCHRONOUSLY with the action) — until the
 							    turn's first APPLIED event, where the stream takes over
 							    with the same look: an arrived-but-empty message renders
-							    the thinking ROW (view.ts projects one empty reasoning
-							    part), so submitted ⟺ placeholder and streaming ⟺ a
-							    rendered row, mutually exclusive by construction.
+							    a thinking row or a neutral working cue (view.ts projects
+							    one empty reasoning part). The stream takes over even
+							    before the reattach flag's effect has cleared it.
 							    Protocol events (agent_start) apply nothing and release
 							    nothing — the placeholder covers the whole
 							    provider-connect gap. Optional plugin grading/processing
@@ -2057,7 +2056,7 @@ export function Chat({
 									<Shimmer duration={1}>COMPACTING CONTEXT…</Shimmer>
 								</span>
 							)}
-							{(status === "submitted" || turnInFlight) && (
+							{(status === "submitted" || (turnInFlight && status !== "streaming")) && (
 								<PendingTurnIndicator evaluating={evaluating} />
 							)}
 							{openingError && <p role="alert" className="text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}

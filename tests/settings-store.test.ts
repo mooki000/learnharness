@@ -63,6 +63,28 @@ describe("the settings store", () => {
 		}
 	});
 
+	it("agent activity is opt-in and persists independently of existing expansion choices", () => {
+		const existing = { proseFontSize: 20, expandByDefault: { agentThinking: true, userThinking: false } };
+		assert.equal(resolveSettings(readSettings()).appearance.showAgentActivity, false);
+		for (const showAgentActivity of [undefined, true, false]) {
+			const appearance = showAgentActivity === undefined ? existing : { ...existing, showAgentActivity };
+			const parsed = parseAppearanceSettingsBody(appearance);
+			assert.ok(parsed.ok);
+			writeSettings({ version: 1, appearance: parsed.settings });
+			const record = readSettings();
+			assert.deepEqual(record?.appearance, appearance);
+			assert.equal(resolveSettings(record).appearance.showAgentActivity, showAgentActivity ?? false);
+		}
+		for (const showAgentActivity of [1, "true", null]) {
+			const appearance = { ...existing, showAgentActivity };
+			assert.equal(parseAppearanceSettingsBody(appearance).ok, false);
+			fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ version: 1, appearance }));
+			const record = readSettings();
+			assert.deepEqual(record?.appearance, existing);
+			assert.equal(resolveSettings(record).appearance.showAgentActivity, false);
+		}
+	});
+
 	it("the top bar stays by default and auto-hide persists either state", () => {
 		assert.equal(resolveSettings(readSettings()).appearance.autoHideTopBar, false);
 		for (const autoHideTopBar of [true, false]) {

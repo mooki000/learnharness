@@ -238,6 +238,7 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 			autoHideStatsBar: appearance.autoHideStatsBar ?? factoryAppearance.autoHideStatsBar,
 			transcriptMaxWidth: appearance.transcriptMaxWidth ?? factoryAppearance.transcriptMaxWidth,
 			adaptiveQuestions: appearance.adaptiveQuestions ?? factoryAppearance.adaptiveQuestions,
+			showAgentActivity: appearance.showAgentActivity ?? factoryAppearance.showAgentActivity,
 			mdRendering: {
 				headingWeight: md.headingWeight ?? factoryMd.headingWeight,
 				boldColor: md.boldColor ?? factoryMd.boldColor,

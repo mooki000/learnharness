@@ -470,6 +470,9 @@ export interface AppearanceSettings {
 	/** Native questions adapt the bottom region's width/layout while
 	 *  expanded (wide content; question/answers side by side). Default true. */
 	adaptiveQuestions?: boolean;
+	/** Show thinking and tool calls in the transcript. Off by default,
+	 *  independently of whether agent thinking starts expanded. */
+	showAgentActivity?: boolean;
 	mdRendering?: MdRenderingSettings;
 	/** Which DISCLOSURES kinds start expanded; an absent kind takes its
 	 *  factory value. */
@@ -602,6 +605,7 @@ export interface FactorySettings {
 		/** null = Full (no transcript cap). */
 		transcriptMaxWidth: number | null;
 		adaptiveQuestions: boolean;
+		showAgentActivity: boolean;
 		mdRendering: {
 			headingWeight: number;
 			boldColor: string | null;
@@ -631,6 +635,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		autoHideStatsBar: false,
 		transcriptMaxWidth: null, // Full
 		adaptiveQuestions: true,
+		showAgentActivity: false,
 		mdRendering: { headingWeight: 900, boldColor: null, italicColor: null },
 		expandByDefault: Object.fromEntries(
 			DISCLOSURE_KINDS.map((kind) => [kind, DISCLOSURES[kind].expandByDefault]),
@@ -906,6 +911,8 @@ function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 	if (isTranscriptMaxWidth(raw.transcriptMaxWidth)) out.transcriptMaxWidth = raw.transcriptMaxWidth;
 	const adaptiveQuestions = boolOrDrop(raw.adaptiveQuestions);
 	if (adaptiveQuestions !== undefined) out.adaptiveQuestions = adaptiveQuestions;
+	const showAgentActivity = boolOrDrop(raw.showAgentActivity);
+	if (showAgentActivity !== undefined) out.showAgentActivity = showAgentActivity;
 	if (raw.mdRendering !== undefined) out.mdRendering = sanitizeMdRendering(raw.mdRendering);
 	if (raw.expandByDefault !== null && typeof raw.expandByDefault === "object" && !Array.isArray(raw.expandByDefault)) {
 		const stored = raw.expandByDefault as Record<string, unknown>;

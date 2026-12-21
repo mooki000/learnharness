@@ -1,6 +1,7 @@
 import { useContext, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { toolActivityLabel, type LhViewPart } from "@/src/core";
+import { Message, MessageContent } from "./ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "./ai-elements/reasoning";
 import { Shimmer } from "./ai-elements/shimmer";
 import { BrailleSpinner } from "./braille-spinner";
@@ -19,12 +20,18 @@ function thinkingRow(part: LhViewPart, index: number, streaming: boolean) {
 	);
 }
 
-/** Work on the projected group, never the record. Only consume separators
- * BETWEEN traces: the next lesson block still gets its original step rule,
- * source index, side entry and phase boundary. */
-export function AssistantParts({ parts, streaming, teachStep, sideEntries, renderPart }: {
+function stillWorking(part: LhViewPart) {
+	return part.state !== "input-available" && part.errorText !== "Operation aborted";
+}
+
+/** Keep original part indices for source anchors, side entries and phase
+ * boundaries. Only wrap a group if it has something to show. */
+export function AssistantParts({ parts, streaming, showAgentActivity, teachStep, sideEntries, older, footer, renderPart }: {
 	parts: readonly LhViewPart[];
 	streaming: boolean;
+	showAgentActivity: boolean;
+	older?: boolean;
+	footer?: ReactNode;
 	teachStep: number | null;
 	sideEntries: ReadonlyMap<number, string> | undefined;
 	renderPart: (part: LhViewPart, index: number) => ReactNode;
@@ -32,35 +39,71 @@ export function AssistantParts({ parts, streaming, teachStep, sideEntries, rende
 	const { snapshot } = usePlugins();
 	const jobs = useContext(JobsContext);
 	const rows: ReactNode[] = [];
-	for (let start = 0; start < parts.length;) {
-		let end = start, calls = 0, failed = 0, stopped = 0, hasThinking = false;
-		let cursor = start;
-		for (; cursor < parts.length; cursor++) {
-			const part = parts[cursor]!;
-			if (cursor > start && part.type === "step-start" && cursor !== teachStep && !sideEntries?.has(cursor)) continue;
-			if (cursor > start && part.type === "text" && !part.text?.trim()) continue;
-			if (part.type === "reasoning") hasThinking ||= !!part.text?.trim();
-			else if (isToolTrace(part, snapshot.toolRenderers, jobs)) {
-				calls++;
-				if (part.errorText === "Operation aborted" || part.state === "input-available") stopped++;
-				else if (part.state === "output-error") failed++;
-			} else break;
-			end = cursor;
-		}
-		if (calls) {
-			rows.push(<Activity key={`activity-${start}`} parts={parts} start={start} end={end}
-				calls={calls} failed={failed} stopped={stopped} hasThinking={hasThinking}
-				streaming={streaming && cursor === parts.length} />);
-		} else {
-			// Thinking without tools retains its original disclosure and live handoff.
-			for (let i = start; i <= end; i++) {
-				const part = parts[i]!;
-				rows.push(part.type === "reasoning" ? thinkingRow(part, i, streaming && i === parts.length - 1) : renderPart(part, i));
+	let working = false;
+	if (!showAgentActivity) {
+		// No disclosures or tool payloads, even with Start expanded enabled.
+		// Only a hidden live tail needs a cue; visible content takes it over.
+		for (let i = 0; i < parts.length; i++) {
+			const part = parts[i]!;
+			if (part.type === "step-start") {
+				if (i === teachStep || sideEntries?.has(i)) rows.push(renderPart(part, i));
+				working = streaming;
+				continue;
 			}
+			if (part.type === "text" && !part.text?.trim()) continue;
+			if (part.type === "reasoning" || isToolTrace(part, snapshot.toolRenderers, jobs, "hide")) {
+				working = streaming && stillWorking(part);
+				continue;
+			}
+			working = false;
+			const row = renderPart(part, i);
+			if (row != null) rows.push(row);
 		}
-		start = end + 1;
+	} else {
+		// Only consume separators BETWEEN traces. The next lesson block
+		// still gets its own step rule.
+		for (let start = 0; start < parts.length;) {
+			let end = start, calls = 0, failed = 0, stopped = 0, hasThinking = false;
+			let cursor = start;
+			for (; cursor < parts.length; cursor++) {
+				const part = parts[cursor]!;
+				if (cursor > start && part.type === "step-start" && cursor !== teachStep && !sideEntries?.has(cursor)) continue;
+				if (cursor > start && part.type === "text" && !part.text?.trim()) continue;
+				if (part.type === "reasoning") hasThinking ||= !!part.text?.trim();
+				else if (isToolTrace(part, snapshot.toolRenderers, jobs, "group")) {
+					calls++;
+					if (!stillWorking(part)) stopped++;
+					else if (part.state === "output-error") failed++;
+				} else break;
+				end = cursor;
+			}
+			if (calls) {
+				rows.push(<Activity key={`activity-${start}`} parts={parts} start={start} end={end}
+					calls={calls} failed={failed} stopped={stopped} hasThinking={hasThinking}
+					streaming={streaming && cursor === parts.length} />);
+			} else {
+				// Thinking without tools retains its original disclosure and live handoff.
+				for (let i = start; i <= end; i++) {
+					const part = parts[i]!;
+					rows.push(part.type === "reasoning" ? thinkingRow(part, i, streaming && i === parts.length - 1) : renderPart(part, i));
+				}
+			}
+			start = end + 1;
+		}
 	}
-	return rows;
+	const cue = working ? (
+		<span className="flex items-center gap-2 font-ui text-xs font-medium text-muted-foreground">
+			<BrailleSpinner />
+			<Shimmer as="span" duration={1}>Working…</Shimmer>
+		</span>
+	) : null;
+	if (!rows.length) return footer ? <>{cue}{footer}</> : cue;
+	return (
+		<Message from="assistant" className="max-w-full" data-older-transcript-row={older ? "" : undefined}>
+			<MessageContent className="w-full">{rows}{cue}</MessageContent>
+			{footer}
+		</Message>
+	);
 }
 
 function Activity({ parts, start, end, calls, failed, stopped, hasThinking, streaming }: {
@@ -75,7 +118,7 @@ function Activity({ parts, start, end, calls, failed, stopped, hasThinking, stre
 }) {
 	const [open, setOpen] = useDisclosure("agentThinking", hasThinking);
 	const last = parts[end]!;
-	const working = streaming && last.state !== "input-available" && last.errorText !== "Operation aborted";
+	const working = streaming && stillWorking(last);
 	const retrying = working && last.state === "output-error";
 	// Don't mount hidden renderers or serialize every tool payload on each token.
 	const details: ReactNode[] | null = open ? [] : null;

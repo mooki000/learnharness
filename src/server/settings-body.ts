@@ -259,8 +259,8 @@ function parseHexOrNull(value: unknown, field: string): { color?: string | null;
 }
 
 /** appearance: { theme?, background?, colors?, fontFamily?,
- *  proseFontSize?, codeLigatures?, sessionNameSerif?, compactSessionList?, autoHideTopBar?, autoHideStatsBar?, mdRendering?,
- *  expandByDefault? } —
+ *  proseFontSize?, codeLigatures?, sessionNameSerif?, compactSessionList?, autoHideTopBar?, autoHideStatsBar?,
+ *  transcriptMaxWidth?, adaptiveQuestions?, showAgentActivity?, mdRendering?, expandByDefault? } —
  *  `theme` is shape-checked here (slug); whether it EXISTS is the route's check. */
 export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<AppearanceSettings> {
 	const raw = asRecord(body);
@@ -350,6 +350,12 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 			return { ok: false, error: "adaptiveQuestions must be a boolean" };
 		}
 		settings.adaptiveQuestions = raw.adaptiveQuestions;
+	}
+	if (raw.showAgentActivity !== undefined) {
+		if (typeof raw.showAgentActivity !== "boolean") {
+			return { ok: false, error: "showAgentActivity must be a boolean" };
+		}
+		settings.showAgentActivity = raw.showAgentActivity;
 	}
 	if (raw.mdRendering !== undefined) {
 		const md = asRecord(raw.mdRendering);

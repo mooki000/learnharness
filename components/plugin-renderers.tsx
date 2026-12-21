@@ -1,7 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { QUESTION_TOOLS, SEND_TO_USER_TOOL, type ArtifactPartProps, type JobRecord, type LhViewPart, type PluginCodeBlockProps, type PluginToolRenderProps } from "@/src/core";
+import { JOB_TOOLS, QUESTION_TOOLS, SEND_TO_USER_TOOL, type ArtifactPartProps, type JobRecord, type LhViewPart, type PluginCodeBlockProps, type PluginToolRenderProps } from "@/src/core";
 import { usePlugins } from "@/components/plugins";
 import { type CodeBlockRegistration, type ToolRendererRegistration, type PluginMount } from "@/components/plugin-manager";
 import { artifactRenderers } from "@/components/artifacts";
@@ -79,20 +79,26 @@ function isPluginDispatch(part: LhViewPart, jobs: readonly JobRecord[]): boolean
 	);
 }
 
-/** Only the generic trace belongs in activity. A registered renderer stays
- * inline even if mounting it fails: its alert and fallback are visible UI. */
-export function isToolTrace(part: LhViewPart, renderers: readonly ToolRendererRegistration[], jobs: readonly JobRecord[]): boolean {
+/** Only generic traces group together. Quiet transcripts also omit live
+ * input previews, internal retries and calls with no inline artifact yet. */
+export function isToolTrace(part: LhViewPart, renderers: readonly ToolRendererRegistration[], jobs: readonly JobRecord[], mode: "group" | "hide"): boolean {
 	if (!part.type.startsWith("tool-") || part.pluginQuestion || part.pluginProblem || part.background) return false;
 	const name = part.type.slice("tool-".length);
 	const builtin = builtinRenderer(name);
+	if (mode === "hide") {
+		if (part.state === "output-error" || name === "plan_init") return true;
+		if (builtin !== undefined && part.state === "input-streaming") return true;
+		if (part.state === "input-available" && (name === "show_image" || name === "pdf" || (JOB_TOOLS as readonly string[]).includes(name))) return true;
+	}
 	if (builtin !== undefined) return builtin === ToolCallCard;
 	return name !== SEND_TO_USER_TOOL && !renderers.some(entry => entry.renderer.toolName === name) && !isPluginDispatch(part, jobs);
 }
 
 /** Ordinary tools retain the expandable trace; accepted background calls use
  * the native dispatch/status card. Custom renderers replace either default body.
- * Disabled, failed, or uninstalled renderers never make native results vanish. */
-export function PluginToolRenderer({ part, fallback: suppliedFallback }: { part: LhViewPart; fallback?: ReactNode }) {
+ * Worker results keep their own fallback; in a quiet transcript a failed
+ * custom mount still reports its alert without revealing a tool trace. */
+export function PluginToolRenderer({ part, fallback: suppliedFallback, showAgentActivity = true }: { part: LhViewPart; fallback?: ReactNode; showAgentActivity?: boolean }) {
 	const { snapshot } = usePlugins();
 	const jobs = useContext(JobsContext);
 	const toolName = part.type.slice("tool-".length);
@@ -112,7 +118,7 @@ export function PluginToolRenderer({ part, fallback: suppliedFallback }: { part:
 	if (part.pluginQuestion) return <p role="status" className="text-xs text-muted-foreground">Question unavailable</p>;
 	const fallback = suppliedFallback ?? (isPluginDispatch(part, jobs)
 		? <DispatchCard kind="plugin" toolCallId={part.toolCallId ?? ""} />
-		: <ToolCallCard part={toolFallbackPart(part)} />);
+		: showAgentActivity ? <ToolCallCard part={toolFallbackPart(part)} /> : null);
 	if (!registration || !isToolState(part.state)) return fallback;
 	return <RendererMount registration={registration} mount={mount} label={`Plugin tool (${toolName})`} fallback={fallback} />;
 }
@@ -124,13 +130,13 @@ function isToolState(state: unknown): state is PluginToolRenderProps["state"] {
 /** Called by chat's default tool branch AFTER its explicit question/dock
  * handling. Built-in cards and the hidden settled plan call remain exclusive;
  * only the generic fallback slot is extensible by plugins. */
-export function ToolPartRenderer({ part }: { part: LhViewPart }) {
+export function ToolPartRenderer({ part, showAgentActivity }: { part: LhViewPart; showAgentActivity?: boolean }) {
 	// Attempts/unreadable metadata must never fall through to raw payloads or
 	// validator error text, including when the renderer is missing.
 	if (part.pluginQuestion) return <p role="status" className="text-xs text-muted-foreground">Question unavailable</p>;
 	const toolName = part.type.slice("tool-".length);
 	const Builtin = builtinRenderer(toolName);
-	if (Builtin === undefined) return <PluginToolRenderer part={part} />;
+	if (Builtin === undefined) return <PluginToolRenderer part={part} showAgentActivity={showAgentActivity} />;
 	if (part.state === "input-streaming") return <LiveToolCard part={part as ArtifactPartProps["part"]} />;
 	return Builtin ? <Builtin part={part as ArtifactPartProps["part"]} /> : null;
 }

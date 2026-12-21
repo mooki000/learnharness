@@ -107,6 +107,21 @@ it("Start expanded: three switches that write the appearance section and apply l
 		assert.deepEqual(writes.at(-1), { proseFontSize: 20, expandByDefault: { why: true, userThinking: false } });
 		assert.equal(document.querySelector('[data-testid="thinking-trigger"]')?.getAttribute("aria-expanded"), "false", "the mounted row collapses live");
 		assert.ok(document.body.textContent?.includes("Innermost orbit."), "the other kind is untouched");
+
+		const activity = toggle("Show agent activity");
+		assert.ok(document.querySelector('[data-testid="section-appearance"] [data-testid="row-show-agent-activity"]')?.contains(activity));
+		assert.equal(activity.getAttribute("aria-checked"), "false");
+		assert.equal(toggle("Agent thinking").disabled, true);
+		await act(async () => activity.click());
+		assert.equal(activity.getAttribute("aria-checked"), "true");
+		assert.equal(toggle("Agent thinking").disabled, false);
+		await act(async () => toggle("Agent thinking").click());
+		const expandByDefault = { why: true, userThinking: false, agentThinking: true };
+		assert.deepEqual(writes.at(-1), { proseFontSize: 20, showAgentActivity: true, expandByDefault });
+		await act(async () => activity.click());
+		assert.deepEqual(writes.at(-1), { proseFontSize: 20, showAgentActivity: false, expandByDefault });
+		assert.equal(toggle("Agent thinking").disabled, true);
+		assert.equal(toggle("Agent thinking").getAttribute("aria-checked"), "true", "hiding activity keeps the expansion choice");
 	} finally {
 		await act(async () => root.unmount());
 		for (const [key, descriptor] of previous) {

@@ -540,6 +540,17 @@ export function AppearanceSection({
 					onChange={(on) => onSectionChange({ ...appearance, adaptiveQuestions: on })}
 				/>
 			</SettingsRow>
+			<SettingsRow
+				label="Show agent activity"
+				hint="Show the agent’s thinking and tool calls in the transcript. Tools still run when hidden."
+				testid="row-show-agent-activity"
+			>
+				<Toggle
+					checked={resolved.showAgentActivity}
+					label="Show agent activity"
+					onChange={(on) => onSectionChange({ ...appearance, showAgentActivity: on })}
+				/>
+			</SettingsRow>
 		</>
 	);
 }
@@ -549,15 +560,19 @@ export function StartExpandedSwitches({ onToggle }: { onToggle: (kind: Disclosur
 	return (
 		<>
 			<p className="mt-5 mb-2 text-xs uppercase tracking-widest text-muted-foreground">Start expanded</p>
-			{DISCLOSURE_KINDS.map((kind) => (
-				<SettingsRow key={kind} label={DISCLOSURES[kind].label} testid={`row-expand-${kind}`}>
-					<Toggle
-						checked={appearance.expandByDefault[kind]}
-						label={DISCLOSURES[kind].label}
-						onChange={() => onToggle(kind)}
-					/>
-				</SettingsRow>
-			))}
+			{DISCLOSURE_KINDS.map((kind) => {
+				const disabled = kind === "agentThinking" && !appearance.showAgentActivity;
+				return (
+					<SettingsRow key={kind} label={DISCLOSURES[kind].label} testid={`row-expand-${kind}`} dimmed={disabled}>
+						<Toggle
+							checked={appearance.expandByDefault[kind]}
+							disabled={disabled}
+							label={DISCLOSURES[kind].label}
+							onChange={() => onToggle(kind)}
+						/>
+					</SettingsRow>
+				);
+			})}
 		</>
 	);
 }

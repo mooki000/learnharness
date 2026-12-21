@@ -62,6 +62,7 @@ export function resolveAppearance(delta: AppearanceSettings | undefined) {
 		autoHideStatsBar: delta?.autoHideStatsBar ?? f.autoHideStatsBar,
 		transcriptMaxWidth: delta?.transcriptMaxWidth ?? f.transcriptMaxWidth,
 		adaptiveQuestions: delta?.adaptiveQuestions ?? f.adaptiveQuestions,
+		showAgentActivity: delta?.showAgentActivity ?? f.showAgentActivity,
 		mdRendering: {
 			headingWeight: delta?.mdRendering?.headingWeight ?? f.mdRendering.headingWeight,
 			boldColor: delta?.mdRendering?.boldColor ?? f.mdRendering.boldColor,
