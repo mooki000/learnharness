@@ -5,6 +5,8 @@ import path from "node:path";
 const id = "chat_narrow_composer";
 const longId = "chat_narrow_composer_long_id";
 const quizId = "chat_narrow_composer_quiz";
+const fastId = "chat_narrow_composer_fast";
+const astra = { provider: "openai-codex-subscription", id: "gpt-6.3-astra" };
 const model = "claude-sonnet-4-6";
 const longModel = "gemini-3.1-flash-lite-preview";
 const bar = '[data-testid="stats-bar"]';
@@ -225,8 +227,9 @@ export async function checkNarrowComposer({ browser, base, data, request, child,
 	const pick = id => ({ model: { provider: "custom", id }, thinkingLevel: "minimal" });
 	const modelEntries = [model, longModel, customModel].map(id => ({ id, name: id, provider: "custom", reasoning: true, input: ["text"], supportedLevels: levels,
 		contextWindow: 200_000, cost: null, maxTokens: null }));
+	modelEntries.push({ ...astra, name: astra.id, reasoning: true, input: ["text"], supportedLevels: [...levels, "max"], contextWindow: 1_000_000, cost: null, maxTokens: 128_000 });
 	const slots = { strong: pick(customModel), cheap: pick(customModel), vision: pick(customModel) };
-	for (const [chat, chosen] of [[id, model], [longId, longModel], [quizId, model]]) {
+	for (const [chat, chosen] of [[id, model], [longId, longModel], [quizId, model], [fastId, astra.id]]) {
 		const messages = [{ id: "learner", role: "user", content: "Can we compare two small graphs?", timestamp: 1 }, {
 			id: "tutor", role: "assistant", content: [{ type: "text", text: "A triangle has three edges. Each of its three vertices has two neighbours." }],
 			api: "openai-completions", provider: "custom", model: chosen, stopReason: "stop", timestamp: 2,
@@ -234,7 +237,7 @@ export async function checkNarrowComposer({ browser, base, data, request, child,
 		}];
 		if (chat === quizId) messages.push({ ...quiz, model: chosen, timestamp: 3 });
 		await writeFile(path.join(data, "chats", `${chat}.json`), JSON.stringify({ id: chat, title: "Narrow composer controls", createdAt: at, updatedAt: at,
-			settings: pick(chosen), messages }));
+			settings: chat === fastId ? { model: astra, thinkingLevel: "max", codexSpeed: "fast" } : pick(chosen), messages }));
 	}
 	let transcriptionCalls = 0;
 	const newPage = async (desktop = false) => {
@@ -246,7 +249,7 @@ export async function checkNarrowComposer({ browser, base, data, request, child,
 		await page.setRequestInterception(true);
 		page.on("request", req => {
 			const send = body => req.respond({ contentType: "application/json", body: JSON.stringify(body) });
-			if (req.url() === base + "/api/models") return send({ providers: [{ id: "custom", keyPresent: true }], slots, models: modelEntries });
+			if (req.url() === base + "/api/models") return send({ providers: [{ id: "custom", keyPresent: true }, { id: astra.provider, keyPresent: true }], slots, models: modelEntries });
 			if (req.url() === base + "/api/settings" && req.method() === "GET") return send({ settings: { models: slots, dictation: { engine: "custom", customBaseUrl: base, customModel: "audio-fixture" } }, dictationEngine: "custom" });
 			if (req.url() === base + "/api/stt/transcribe/custom") { transcriptionCalls++; return send({ text: "" }); }
 			return req.url().startsWith(base + "/") || /^(data|blob):/.test(req.url()) ? req.continue() : req.abort();
@@ -362,6 +365,30 @@ export async function checkNarrowComposer({ browser, base, data, request, child,
 				await openSession(page, longId);
 				await paneState(page, true, false);
 				await sweep(page, `${theme}/${longModel}`, sessionStages);
+
+				await freshPage();
+				await width(page, 768, 880);
+				await openSession(page, fastId);
+				await paneState(page, true, false);
+				await page.waitForSelector('[data-testid="codex-fast"][aria-pressed="true"]', { visible: true });
+				for (const [w, rows] of [[768, 1], [720, 2], [680, 2]]) {
+					await width(page, w, 880);
+					const g = await geometry(page);
+					report(`Codex Fast ${w}px`, g);
+					assert.equal(g.excess.every(n => n === 0), true, `horizontal overflow at ${w}px`);
+					assert.ok(!g.thinkingClipped && !g.labelClipped && !g.truncated, `labels fit at ${w}px`);
+					const targets = await page.$$eval(`${bar} button`, buttons => buttons.map(button => {
+						const r = button.getBoundingClientRect();
+						return { id: button.dataset.testid, y: r.top + r.height / 2, hit: button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) };
+					}));
+					assert.equal(targets.length, 7);
+					assert.ok(targets.every(t => t.hit), `all controls clickable at ${w}px`);
+					// The mic and Live stay vertically centred beside the two picker rows.
+					const center = id => targets.find(t => t.id === id).y;
+					assert.ok(closeTo(center("codex-fast"), center("stats-thinking")));
+					if (rows === 1) assert.ok(targets.every(t => closeTo(t.y, g.mic.y + g.mic.h / 2)), `single row at ${w}px`);
+					else assert.ok(g.stacked && g.bar.h <= 72, `at most two rows at ${w}px`);
+				}
 
 				// The pending-question dock must borrow from the same rails as
 				// the idle composer, even while its own shell is adapting.

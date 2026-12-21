@@ -272,7 +272,7 @@ export function PluginTopBarActions({ context, captureContext, surfaceTarget }: 
 	if (!actions.length && !items.length) return null;
 	return <div ref={root} data-testid="plugin-top-bar-actions" className="lh-no-drag relative flex shrink-0 items-center gap-1">
 		{/* Off-flow intrinsic probes never create focus targets or drag-mask holes. */}
-		<div ref={probes} aria-hidden="true" className="pointer-events-none invisible fixed left-0 top-0 flex w-max gap-1">
+		<div ref={probes} aria-hidden="true" className="pointer-events-none invisible fixed left-0 top-0 flex w-max max-w-full gap-1 overflow-hidden">
 			{actions.map(item => <span key={item.key} className={topButtonClass(item)}><ActionIcon item={item} />
 				{!item.iconOnlyInTopBar && <span className="min-w-0 truncate">{item.action.name}</span>}
 			</span>)}

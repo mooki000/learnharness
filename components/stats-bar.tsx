@@ -206,12 +206,15 @@ export function StatsBar({
 	const labeledBorders = rowBorders + (voice ? 5 : 2);
 	const iconMicRem = voice ? 7.5 : 1.75;
 	const compactStatsRem = hasStats ? 2 : 0; // 20px button + 12px gap
+	// A speed button shouldn't force a second row while the four 12px
+	// toolbar gutters can still shrink to 6px each.
+	const tightGutters = voice && !!speed;
 	const rule = (rem: number, cells: number, px: number, style: string) =>
 		`@container lh-composer-fit (width < calc(${rem}rem + ${cells}ch + ${px}px)) { [data-lh-composer-layout="${scope}"] { ${style} } }`;
 	const queries = [
 		hasStats && rule(rowRem + labeledMicRem + 1.5, labeledCells + 20, labeledBorders, "--lh-composer-stats: compact"),
 		rule(rowRem + labeledMicRem + compactStatsRem, labeledCells, labeledBorders, "--lh-composer-mic: icon"),
-		rule(rowRem + iconMicRem + compactStatsRem, rowCells, rowBorders, "--lh-composer-layout: stacked"),
+		rule(rowRem + iconMicRem + compactStatsRem - (tightGutters ? 1.5 : 0), rowCells, rowBorders, "--lh-composer-layout: stacked"),
 		// Home's teach/practice switch moves above the actions before they shrink.
 		leadingSlot && rule(rowRem + labeledMicRem + 10.125, labeledCells, labeledBorders, "--lh-composer-leading: above"),
 	].filter(Boolean).join("\n");
@@ -357,7 +360,7 @@ export function StatsBar({
 		<div className="lh-composer-fit">
 			{/* Only lengths, never model text, enter these first-paint queries. */}
 			<style>{queries}</style>
-			<div className="lh-composer-layout" data-lh-composer-layout={scope}>
+			<div className="lh-composer-layout" data-lh-composer-layout={scope} data-speed-controls={tightGutters || undefined}>
 				{autoHideStatsBar ? (
 					<div ref={slotRef} className="lh-stats-slot" data-shown={shown ? "true" : "false"} data-testid="stats-bar-slot">
 						<div className="lh-stats-clip">{bar}</div>
