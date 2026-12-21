@@ -33,7 +33,7 @@ import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, C
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage, isDictationEngineId, isGroqDictationModel } from "../core/dictation.ts";
-import { normalizeBaseUrl, sanitizeDictationSettings } from "../core/settings.ts";
+import { isLiveProvider, normalizeBaseUrl, sanitizeDictationSettings } from "../core/settings.ts";
 import { parseFileAccessSettings } from "../core/file-access.ts";
 import { codexSpeedsFor, isCodexSpeed } from "../core/codex-speed.ts";
 
@@ -158,7 +158,7 @@ function parseBooleanMap(value: unknown, field: string): { map?: Record<string, 
 	return { map: out };
 }
 
-/** agent: { workerRequestConcurrency?, models?, tools?, prompts? } — model/thinking validity against
+/** agent: model/thinking validity against
  *  the catalog is checked by the route (validateChatSettings discipline);
  *  prompt switch-on membership is checked by the route (needs the store). */
 export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentSettings> {
@@ -206,6 +206,10 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 	const prompts = parseBooleanMap(raw.prompts, "prompts");
 	if (prompts.error) return { ok: false, error: prompts.error };
 	if (prompts.map) settings.prompts = prompts.map;
+	if (raw.liveProvider !== undefined) {
+		if (!isLiveProvider(raw.liveProvider)) return { ok: false, error: 'liveProvider must be "codex" or "openai"' };
+		settings.liveProvider = raw.liveProvider;
+	}
 	if (raw.livePrompt !== undefined) {
 		if (typeof raw.livePrompt !== "string") {
 			return { ok: false, error: "livePrompt must be a string" };

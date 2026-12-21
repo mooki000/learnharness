@@ -22,10 +22,11 @@ process.env.LH_AUTH_FILE = path.join(directory, "auth.json");
 fs.mkdirSync(process.env.HOME, { recursive: true });
 fs.mkdirSync(process.env.LH_DATA_DIR, { recursive: true });
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
+// Load config and its consumers only after isolating the data and auth paths.
 const { SETTINGS_FILE } = await import("../config.ts");
 const { readSettings, writeSettings } = await import("../src/store/settings.ts");
 const { resolveSettings } = await import("../src/core/settings-resolution.ts");
-const { parseCompactionSettingsBody, parseAppearanceSettingsBody } = await import("../src/server/settings-body.ts");
+const { parseAgentSettingsBody, parseCompactionSettingsBody, parseAppearanceSettingsBody } = await import("../src/server/settings-body.ts");
 
 after(() => fs.rmSync(directory, { recursive: true, force: true }));
 
@@ -34,6 +35,31 @@ afterEach(() => {
 });
 
 describe("the settings store", () => {
+	it("only explicit Live API opt-in survives a reload as billable; switching back keeps other Agent settings", () => {
+		const siblings = { livePrompt: "Ask one question.", tools: { research: false } };
+		assert.equal(resolveSettings(readSettings()).agent.liveProvider, "codex");
+		writeSettings({ version: 1, agent: siblings });
+		assert.equal(resolveSettings(readSettings()).agent.liveProvider, "codex");
+		for (const liveProvider of ["openai", "codex"]) {
+			const parsed = parseAgentSettingsBody({ ...siblings, liveProvider });
+			assert.ok(parsed.ok);
+			writeSettings({ version: 1, agent: parsed.settings });
+			const record = readSettings();
+			assert.deepEqual(record?.agent, { ...siblings, liveProvider });
+			assert.equal(resolveSettings(record).agent.liveProvider, liveProvider);
+		}
+		for (const liveProvider of ["", " openai", "OPENAI", "endpoint", "gpt-live-1.2", null, true, 1, ["openai"], {}]) {
+			const agent = { ...siblings, liveProvider };
+			const parsed = parseAgentSettingsBody(agent);
+			assert.ok(!parsed.ok);
+			assert.match(parsed.error, /liveProvider.*codex.*openai/);
+			fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ version: 1, agent }));
+			const record = readSettings();
+			assert.deepEqual(record?.agent, siblings);
+			assert.equal(resolveSettings(record).agent.liveProvider, "codex");
+		}
+	});
+
 	it("persists worker concurrency, drops invalid disk values, and resets to 8 when unset", () => {
 		writeSettings({ version: 1, agent: { workerRequestConcurrency: 29, tools: { research: false } } });
 		assert.deepEqual(readSettings()?.agent, { workerRequestConcurrency: 29, tools: { research: false } });

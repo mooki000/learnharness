@@ -39,6 +39,7 @@ import { useInteractionLayers, type CloseOutcome } from "@/components/interactio
 import {
 	CURRENT_SETTINGS_VERSION,
 	resolveExpandByDefault,
+	type AgentSettings,
 	type AppearanceSettings,
 	type CompactionSettings,
 	type DisclosureKind,
@@ -90,10 +91,12 @@ interface SettingsWriteOrder {
 	record?: UserSettings;
 	fileAccessError?: string | null;
 	pendingWrites: number;
+	pendingAgentWrites: number;
+	savingLiveProvider?: boolean;
 	promptDeletion?: Promise<void>;
 	listeners: Set<(record: UserSettings, fileAccessError: string | null) => void>;
 }
-const newWriteOrder = (): SettingsWriteOrder => ({ issued: 0, acknowledged: 0, pendingWrites: 0, listeners: new Set() });
+const newWriteOrder = (): SettingsWriteOrder => ({ issued: 0, acknowledged: 0, pendingWrites: 0, pendingAgentWrites: 0, listeners: new Set() });
 // Settings runs on supported browsers that predate Promise.withResolvers.
 function settingsCompletion() {
 	let resolve!: () => void;
@@ -316,6 +319,17 @@ export function SettingsDialogBody({
 		): Promise<boolean> => {
 			const authority = writeOrder.current;
 			while (authority.promptDeletion) await authority.promptDeletion;
+			// Agent PUTs replace the whole section. Never let a stale control
+			// overwrite an in-flight billing change, or the reverse.
+			if (section === "agent") {
+				const switching = (body as AgentSettings).liveProvider !== authority.record?.agent?.liveProvider;
+				if (authority.savingLiveProvider || (switching && authority.pendingAgentWrites)) {
+					setError("Agent settings are still saving. Try again when the save finishes.");
+					return false;
+				}
+				authority.pendingAgentWrites++;
+				authority.savingLiveProvider = switching;
+			}
 			const ticket = ++authority.issued;
 			authority.pendingWrites++;
 			setError(null);
@@ -357,6 +371,10 @@ export function SettingsDialogBody({
 				return false;
 			} finally {
 				authority.pendingWrites--;
+				if (section === "agent") {
+					authority.pendingAgentWrites--;
+					authority.savingLiveProvider = false;
+				}
 			}
 		},
 		[onAppearanceChange, writeOrder],

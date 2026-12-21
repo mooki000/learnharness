@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AudioLinesIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CopyIcon, Loader2Icon, MicIcon, MicOffIcon, PauseIcon, PlayIcon, SquareIcon, XIcon } from "lucide-react";
 import {
 	DEFAULT_LIVE_VOICE,
-	LIVE_VOICES,
 	isLiveVoice,
 	sanitizeLiveTranscript,
 	upsertLiveTranscript,
@@ -18,18 +17,39 @@ import { Hint } from "@/components/ui/hint";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
-import { useServerEvent } from "@/components/server-events";
+import { useSettingsSaved } from "@/components/settings-signal";
+import { useServerEvent, useServerResync } from "@/components/server-events";
 import { claimLiveMicrophone } from "@/components/dictation-state";
 
-const VOICE_STORAGE_KEY = "lh-live-voice";
 const ICE_GATHER_TIMEOUT_MS = 2_000;
 const OUTPUT_ACTIVE_THRESHOLD = 0.015;
 const OUTPUT_HOLD_MS = 400;
 
 export const LIVE_VOICE_NOT_CONNECTED = "Live voice needs OpenAI Codex";
 
+type LiveMode = LiveAvailability["mode"];
+const PROVIDERS = {
+	codex: {
+		label: "Codex Live Voice",
+		storageKey: "lh-live-voice",
+		notConnected: LIVE_VOICE_NOT_CONNECTED,
+	},
+	openai: {
+		label: "GPT Live 1.2 · OpenAI API",
+		storageKey: "lh-live-voice-openai",
+		notConnected: "Add an OpenAI API key with GPT Live 1.2 access in Settings → Providers.",
+	},
+	endpoint: {
+		label: "Custom Live Voice endpoint",
+		storageKey: "lh-live-voice-endpoint",
+		notConnected: "The configured Live Voice endpoint is unavailable.",
+	},
+};
+
 export interface LiveVoiceController {
 	available: boolean;
+	mode: LiveMode | null;
+	voices: LiveAvailability["voices"];
 	phase: LivePhase;
 	active: boolean;
 	paused: boolean;
@@ -47,20 +67,25 @@ export interface LiveVoiceController {
 	clearTranscript: () => void;
 }
 
-function readStoredVoice(): LiveVoiceId {
-	if (typeof window === "undefined") return DEFAULT_LIVE_VOICE;
+function readStoredVoices(): Partial<Record<LiveMode, LiveVoiceId>> {
+	const saved: Partial<Record<LiveMode, LiveVoiceId>> = {};
+	if (typeof window === "undefined") return saved;
 	try {
-		const saved = window.localStorage.getItem(VOICE_STORAGE_KEY);
-		return isLiveVoice(saved) ? saved : DEFAULT_LIVE_VOICE;
-	} catch {
-		return DEFAULT_LIVE_VOICE;
-	}
+		for (const mode of Object.keys(PROVIDERS) as LiveMode[]) {
+			const value = window.localStorage.getItem(PROVIDERS[mode].storageKey);
+			if (isLiveVoice(value)) saved[mode] = value;
+		}
+	} catch { /* preferences still work in memory */ }
+	return saved;
 }
 
-function writeStoredVoice(voice: LiveVoiceId): void {
-	try {
-		window.localStorage.setItem(VOICE_STORAGE_KEY, voice);
-	} catch { /* ignore storage restrictions */ }
+function checkSelection(status: LiveAvailability | null, mode: LiveMode | null, voice: LiveVoiceId): asserts status is LiveAvailability {
+	if (!status) throw new Error("Could not confirm the Live Voice provider. Try again.");
+	const provider = PROVIDERS[status.mode];
+	if (status.available !== true) throw new Error(provider.notConnected);
+	if (status.mode !== mode || !status.voices.some((option) => option.value === voice)) {
+		throw new Error(`Live Voice settings changed. Review the voice for ${provider.label} and start again.`);
+	}
 }
 
 function waitForIceGathering(pc: RTCPeerConnection, timeoutMs: number = ICE_GATHER_TIMEOUT_MS): Promise<void> {
@@ -118,12 +143,19 @@ export function useLiveVoice({
 	chatId: string;
 	onBeforeStart?: () => void;
 }): LiveVoiceController {
-	const [available, setAvailable] = useState(false);
+	const [availability, setAvailability] = useState<LiveAvailability | null>(null);
+	// A settings change updates the next call, never the current call or its Resume.
+	const [call, setCall] = useState<LiveAvailability | null>(null);
+	const [preferences, setPreferences] = useState(readStoredVoices);
+	const selection = call ?? availability;
+	const mode = selection?.mode ?? null;
+	const voice = selection
+		? selection.voices.find((option) => option.value === preferences[selection.mode])?.value ?? selection.defaultVoice
+		: DEFAULT_LIVE_VOICE;
 	const [serverPhase, setServerPhase] = useState<LivePhase>("idle");
 	const [speaking, setSpeaking] = useState(false);
 	const [paused, setPaused] = useState(false);
 	const [muted, setMuted] = useState(false);
-	const [voice, setVoiceState] = useState<LiveVoiceId>(DEFAULT_LIVE_VOICE);
 	const [historyState, setHistoryState] = useState<{ chatId: string; entries: LiveTranscriptEntry[] }>(() => ({
 		chatId,
 		entries: [],
@@ -144,9 +176,8 @@ export function useLiveVoice({
 	const startingRef = useRef(false);
 	const releaseMicrophone = useRef<(() => void) | null>(null);
 
-	useEffect(() => {
-		setVoiceState(readStoredVoice());
-	}, []);
+	const availabilityGenRef = useRef(0);
+	const latestAvailability = useRef<LiveAvailability | null>(null);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -173,27 +204,49 @@ export function useLiveVoice({
 		return () => { cancelled = true; };
 	}, [chatId]);
 
+	const updateAvailability = useCallback((next: LiveAvailability) => {
+		const previous = latestAvailability.current;
+		latestAvailability.current = next;
+		setAvailability(next);
+		if (previous && previous.mode !== next.mode) {
+			setError(null);
+		} else if (previous && !previous.available && next.available) {
+			setError((message) => message === PROVIDERS[previous.mode].notConnected ? null : message);
+		}
+	}, []);
+
 	const refreshAvailability = useCallback(async () => {
+		const gen = ++availabilityGenRef.current;
 		try {
 			const res = await fetch("/api/live/status", { cache: "no-store" });
-			if (!res.ok) return;
+			if (!res.ok) return null;
 			const data = (await res.json()) as LiveAvailability;
-			setAvailable(data.available === true);
-		} catch { /* keep previous availability */ }
-	}, []);
+			if (gen !== availabilityGenRef.current || !Object.hasOwn(PROVIDERS, data.mode)
+				|| !data.voices.some((option) => option.value === data.defaultVoice)) return null;
+			updateAvailability(data);
+			return data;
+		} catch { return null; }
+	}, [updateAvailability]);
 
 	useEffect(() => {
 		void refreshAvailability();
+		return () => { availabilityGenRef.current++; };
 	}, [refreshAvailability]);
 
-	useServerEvent("subscriptions-changed", () => {
-		void refreshAvailability();
+	useServerEvent("subscriptions-changed", refreshAvailability);
+	useServerResync(refreshAvailability);
+	useSettingsSaved((section) => {
+		if (section === "agent" || section === "keys") void refreshAvailability();
 	});
 
 	const setVoice = useCallback((next: LiveVoiceId) => {
-		setVoiceState(next);
-		writeStoredVoice(next);
-	}, []);
+		if (call || !availability?.voices.some((option) => option.value === next)) return;
+		const { mode } = availability;
+		setPreferences((previous) => ({ ...previous, [mode]: next }));
+		try {
+			window.localStorage.setItem(PROVIDERS[mode].storageKey, next);
+		} catch { /* preferences still work in memory */ }
+	}, [availability, call]);
 
 	const teardownLocal = useCallback(() => {
 		clearInterval(levelTimerRef.current);
@@ -246,6 +299,7 @@ export function useLiveVoice({
 		// A failed Resume replaces the connection, not the call. Keep the
 		// microphone reserved across the remote close, until End or failure.
 		if (!reconnect) {
+			setCall(null);
 			releaseMicrophone.current?.();
 			releaseMicrophone.current = null;
 		}
@@ -315,6 +369,10 @@ export function useLiveVoice({
 		setMuted(false);
 		setServerPhase("connecting");
 		try {
+			const status = await refreshAvailability();
+			if (generationRef.current !== gen) return;
+			checkSelection(status, mode, voice);
+
 			const micStream = await acquireMicrophone(() => generationRef.current === gen);
 			if (generationRef.current !== gen) {
 				for (const track of micStream.getTracks()) track.stop();
@@ -356,20 +414,30 @@ export function useLiveVoice({
 			await waitForIceGathering(pc);
 			if (generationRef.current !== gen) return;
 
+			// Permission and ICE can take time. Also bind the offer to the mode
+			// the user saw so a later server-side switch cannot change billing.
+			if (latestAvailability.current !== status) checkSelection(latestAvailability.current, mode, voice);
 			const sdpOffer = pc.localDescription?.sdp ?? offer.sdp ?? "";
 			const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/live`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ sdpOffer, voice }),
+				body: JSON.stringify({ sdpOffer, voice, mode }),
 			});
-			if (generationRef.current !== gen) return;
 
 			if (!res.ok) {
 				const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
 				if (generationRef.current !== gen) return;
-				if (res.status === 503 && body.code === "not_connected") {
-					setAvailable(false);
-					setError(LIVE_VOICE_NOT_CONNECTED);
+				if (res.status === 409) {
+					// The server may have changed providers after the last local check.
+					const current = await refreshAvailability();
+					if (generationRef.current !== gen) return;
+					checkSelection(current, mode, voice);
+				}
+				if (body.code === "not_connected") {
+					const current = latestAvailability.current;
+					checkSelection(current, mode, voice);
+					updateAvailability({ ...current, available: false, reason: "not_connected" });
+					setError(PROVIDERS[current.mode].notConnected);
 				} else {
 					setError(body.error || `Live voice failed (${res.status}).`);
 				}
@@ -383,7 +451,6 @@ export function useLiveVoice({
 				return;
 			}
 			liveIdRef.current = liveId;
-			setAvailable(true);
 
 			await pc.setRemoteDescription({ type: "answer", sdp: sdpAnswer });
 			if (generationRef.current !== gen) return;
@@ -423,7 +490,7 @@ export function useLiveVoice({
 			setError(formatLiveStartError(err));
 			void stop();
 		}
-	}, [chatId, monitorRemoteAudio, stop, voice]);
+	}, [chatId, mode, monitorRemoteAudio, refreshAvailability, stop, updateAvailability, voice]);
 
 	const start = useCallback(async () => {
 		if (releaseMicrophone.current) return;
@@ -433,8 +500,11 @@ export function useLiveVoice({
 		}
 		onBeforeStart?.();
 		releaseMicrophone.current = claimLiveMicrophone();
-		if (releaseMicrophone.current) await connect();
-	}, [connect, onBeforeStart]);
+		if (releaseMicrophone.current) {
+			setCall(availability);
+			await connect();
+		}
+	}, [availability, connect, onBeforeStart]);
 
 	const togglePause = useCallback(async () => {
 		if (startingRef.current) return;
@@ -534,7 +604,9 @@ export function useLiveVoice({
 							: serverPhase;
 
 	return {
-		available,
+		available: selection?.available === true,
+		mode,
+		voices: selection?.voices ?? [],
 		phase: effectivePhase,
 		active,
 		paused,
@@ -573,12 +645,16 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 	const anchorRef = useRef<HTMLDivElement>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
 	const popupLayer = usePopoverDismiss(anchorRef, menuOpen && !active, () => setMenuOpen(false), { layerRootRef: panelRef });
-	const needsCodex = error === LIVE_VOICE_NOT_CONNECTED;
-	const voiceLabel = LIVE_VOICES.find((v) => v.value === voice)?.label ?? voice;
+	const provider = live.mode && PROVIDERS[live.mode];
+	const needsConnection = live.mode !== "endpoint" && error === provider?.notConnected;
+	const voiceLabel = live.voices.find((v) => v.value === voice)?.label ?? voice;
+	const description = provider ? `${voiceLabel} · ${provider.label}` : "Checking Live Voice provider";
 	const hasHistory = transcriptHistory.length > 0;
 
 	if (!active) {
-		const idleHint = error ?? (hasHistory ? `Resume Live Voice (${voiceLabel}) — continues transcript` : `Start Live Voice (${voiceLabel})`);
+		const action = hasHistory ? "Resume live voice" : "Start live voice";
+		const hint = error ?? (!live.available && provider ? provider.notConnected : hasHistory ? `${action} — continues transcript` : action);
+		const idleHint = `${hint} · ${description}`;
 		return (
 			<div
 				ref={anchorRef}
@@ -590,14 +666,14 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 						type="button"
 						disabled={disabled}
 						onClick={() => {
-							if (needsCodex) {
+							if (needsConnection) {
 								clearError();
 								openSettings("keys");
 							} else {
 								void start();
 							}
 						}}
-						aria-label={error ? `Live voice unavailable: ${error}` : hasHistory ? "Resume live voice" : "Start live voice"}
+						aria-label={error ? `Live voice unavailable: ${error}` : live.mode === "openai" ? `${action} (${provider?.label})` : action}
 						data-testid="live-voice-toggle"
 						className="flex h-7 min-w-0 items-center justify-center gap-1.5 rounded-l-md border border-border/50 bg-card/50 px-2.5 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground disabled:opacity-50"
 					>
@@ -605,11 +681,11 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 						<span className="max-w-[9rem] truncate whitespace-nowrap @max-[9rem]/voice:hidden">{error ?? (hasHistory ? "Resume" : "Live")}</span>
 					</button>
 				</Hint>
-				<Hint label={`Voice: ${voiceLabel}`} side="top">
+				<Hint label={`Voice: ${description}`} side="top">
 					<button
 						type="button"
-						disabled={disabled}
-						aria-label={`Choose live voice (${voiceLabel})`}
+						disabled={disabled || !provider}
+						aria-label={`Choose live voice (${description})`}
 						aria-expanded={menuOpen}
 						data-testid="live-voice-picker"
 						onClick={() => setMenuOpen((o) => !o)}
@@ -623,15 +699,16 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 						ref={panelRef}
 						data-testid="live-voice-menu"
 						style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }}
-						className="absolute bottom-full right-0 mb-1.5 w-36 rounded-xl border bg-card p-1 text-xs shadow-xl"
+						className="absolute bottom-full right-0 mb-1.5 w-max min-w-36 max-w-[calc(100vw-1rem)] rounded-xl border bg-card p-1 text-xs shadow-xl"
 					>
 						<div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-							Live voice
+							{provider?.label}
 						</div>
-						{LIVE_VOICES.map((option) => (
+						{live.voices.map((option) => (
 							<button
 								key={option.value}
 								type="button"
+								aria-pressed={option.value === voice}
 								onClick={() => {
 									setVoice(option.value);
 									setMenuOpen(false);
@@ -655,7 +732,7 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 		>
 			<div
 				className="flex min-w-0 flex-1 items-center gap-1.5"
-				title={`${phaseLabel(phase)} · ${voiceLabel}`}
+				title={`${phaseLabel(phase)} · ${description}`}
 			>
 				<span
 					aria-hidden
@@ -674,7 +751,7 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 				<span className="truncate font-medium text-foreground" data-testid="live-voice-phase">
 					{phaseLabel(phase)}
 				</span>
-				<span className="hidden shrink-0 whitespace-nowrap text-muted-foreground/70 @[322px]:inline">
+				<span className="hidden min-w-0 truncate text-muted-foreground/70 @[322px]:inline">
 					· {voiceLabel}
 				</span>
 			</div>
@@ -823,7 +900,7 @@ export function LiveCaptionStrip({ live }: { live: LiveVoiceController }) {
 							) : (
 								<span>
 									{phase === "connecting"
-										? "Connecting to Codex Live Voice…"
+										? live.mode ? `Connecting to ${PROVIDERS[live.mode].label}…` : "Checking Live Voice provider…"
 										: phase === "paused"
 											? "Live voice paused — click Resume to continue."
 											: phase === "working"

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { WebSocket as UndiciWebSocket } from "undici";
 import type { LiveVoiceId } from "../../core/contracts/live.ts";
+import { OPENAI_LIVE_URL, openAIAnswer, openAISession, parseOpenAIEvent } from "./openai.ts";
 import {
 	CODEX_LIVE_SIGNALING_URL,
 	buildCodexLiveHeaders,
@@ -103,6 +104,7 @@ export interface LiveTransportOptions {
 	instructions: string;
 	voice: LiveVoiceId;
 	endpoint?: LiveEndpointConfig;
+	openAIKey?: string;
 	getCodexAuth?: () => Promise<CodexLiveAuth>;
 	signal?: AbortSignal;
 	fetch?: typeof globalThis.fetch;
@@ -113,6 +115,7 @@ export interface LiveTransportOptions {
 
 interface SidebandTarget {
 	url: string;
+	startedId?: string;
 	headers: Record<string, string>;
 }
 
@@ -129,11 +132,13 @@ export class LiveTransport {
 	private closePromise: Promise<void> | undefined;
 	private sendTail = Promise.resolve();
 	private errorReported = false;
+	private finishClose?: () => void;
+	private remoteClosed = false;
 	private readonly onAbort: () => void;
 
 	constructor(options: LiveTransportOptions) {
 		this.options = options;
-		this.label = options.endpoint ? "Live endpoint" : "Codex live";
+		this.label = options.endpoint ? "Live endpoint" : options.openAIKey ? "GPT Live" : "Codex live";
 		this.fetchFn = options.fetch ?? globalThis.fetch;
 		this.createSocket = options.createWebSocket ?? defaultWebSocketFactory;
 		this.onAbort = () => { void this.close(); };
@@ -166,7 +171,9 @@ export class LiveTransport {
 	private async connectInternal(): Promise<void> {
 		const { answer, sideband } = this.options.endpoint
 			? await this.signalEndpoint(this.options.sdpOffer, this.options.endpoint)
-			: await this.signalCodex(this.options.sdpOffer);
+			: this.options.openAIKey
+				? await this.signalOpenAI(this.options.openAIKey)
+				: await this.signalCodex(this.options.sdpOffer);
 		if (this.state !== "connecting") throw abortError(this.options.signal);
 		this.answer = answer;
 		await this.connectSidebandWithRetry(sideband);
@@ -175,6 +182,33 @@ export class LiveTransport {
 			this.socket?.send(JSON.stringify(buildSessionUpdate(this.options.instructions, this.options.voice)));
 		}
 		this.state = "connected";
+		// A successful POST has already started the session. The sideband only
+		// replays the preceding three seconds, so don't depend on its startup event.
+		if (sideband.startedId) this.options.onEvent({ type: "session.started", session: { id: sideband.startedId } });
+	}
+
+	private async signalOpenAI(apiKey: string): Promise<{ answer: string; sideband: SidebandTarget }> {
+		const { sdpOffer, instructions, voice, signal } = this.options;
+		if (sdpOffer.length > 64_000 || !/^m=audio /m.test(sdpOffer) || /^m=(?!audio |application )/m.test(sdpOffer)) {
+			throw new LiveSignalingError(400, "GPT Live needs an audio-only WebRTC offer.");
+		}
+		const headers = { Authorization: `Bearer ${apiKey}` };
+		const timeout = AbortSignal.timeout(15_000);
+		const response = await this.fetchFn(OPENAI_LIVE_URL, {
+			method: "POST", redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+			headers: { ...headers, "Content-Type": "application/json" },
+			body: JSON.stringify(openAISession(sdpOffer, instructions, voice)),
+		});
+		if (!response.ok) {
+			await response.body?.cancel();
+			throw new LiveSignalingError(response.status, `GPT Live session failed (${response.status}). Check the OpenAI API key and credits in Providers.`);
+		}
+		const result = openAIAnswer(await response.json().catch(() => null));
+		if (!result) throw new LiveSignalingError(502, "GPT Live returned no valid audio session.");
+		return {
+			answer: result.answer,
+			sideband: { url: `wss://api.openai.com/v1/live/sessions/${result.id}/attach`, headers, startedId: result.id },
+		};
 	}
 
 	private async signalCodex(sdpOffer: string): Promise<{ answer: string; sideband: SidebandTarget }> {
@@ -323,9 +357,14 @@ export class LiveTransport {
 				this.reportError(`${this.label} sideband returned an unexpected binary frame.`);
 				return;
 			}
-			if (this.state === "closing" || this.state === "closed") return;
-			const parsed = parseLiveWireEvent(event.data);
+			if (this.state === "closed" || (this.state === "closing" && !target.startedId)) return;
+			const parsed = target.startedId ? parseOpenAIEvent(event.data) : parseLiveWireEvent(event.data);
 			if (!parsed) return;
+			if (parsed.type === "session.closed") {
+				this.remoteClosed = true;
+				this.finishClose?.();
+			}
+			if (this.state === "closing" && parsed.type !== "speech.delta") return;
 			try {
 				this.options.onEvent(parsed);
 			} catch { /* observer isolation */ }
@@ -346,6 +385,7 @@ export class LiveTransport {
 				return;
 			}
 			if (this.socket !== socket) return;
+			this.finishClose?.();
 			this.socket = undefined;
 			if (this.state === "connecting" || this.state === "connected") {
 				const reason = event.reason ? `: ${event.reason}` : "";
@@ -394,13 +434,22 @@ export class LiveTransport {
 		this.closePromise = (async () => {
 			this.options.signal?.removeEventListener("abort", this.onAbort);
 			const socket = this.socket;
-			this.socket = undefined;
 			if (socket) {
 				try {
-					if (wasConnected && socket.readyState === WS_OPEN) {
+					if (wasConnected && !this.remoteClosed && socket.readyState === WS_OPEN) {
+						const closing = this.options.openAIKey ? Promise.withResolvers<void>() : undefined;
+						this.finishClose = closing?.resolve;
 						socket.send(JSON.stringify(buildSessionClose()));
+						if (closing) {
+							const timer = setTimeout(closing.resolve, 1500);
+							timer.unref?.();
+							await closing.promise;
+							clearTimeout(timer);
+						}
 					}
 				} catch { /* best-effort graceful close */ }
+				this.finishClose = undefined;
+				this.socket = undefined;
 				if (socket.readyState === WS_OPEN || socket.readyState === WS_CONNECTING) {
 					try { socket.close(1000, "done"); } catch { /* ignore */ }
 				}

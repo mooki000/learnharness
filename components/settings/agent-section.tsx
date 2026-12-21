@@ -69,6 +69,7 @@ import {
 	SEARCH_ENGINES,
 	resolveSettings,
 	isFileAccessFolder,
+	isLiveProvider,
 	type AgentSettings,
 	type CompactionSettings,
 	type GraphSettings,
@@ -79,7 +80,7 @@ import {
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { prettyModel } from "@/components/usage-format";
 import { cn } from "@/lib/utils";
-import { SettingsGroup, SettingsRow, SettingsMenuTrigger, SettingsSegmentedControl, Toggle, CommitInput } from "./controls.tsx";
+import { SettingsGroup, SettingsRow, SettingsMenuTrigger, SettingsSegmentedControl, ThinSelect, Toggle, CommitInput } from "./controls.tsx";
 import { ModelMenuList, ThinkingMenuList } from "./model-menu";
 import { ChatGPTBackgroundAccess } from "./chatgpt-connection";
 import { NativeSubscriptionBackgroundAccess } from "./subscription-connections";
@@ -372,6 +373,57 @@ function MenuTrigger({
 		/>
 	);
 	return hint ? <Hint label={hint}>{button}</Hint> : button;
+}
+
+type LiveProvider = NonNullable<AgentSettings["liveProvider"]>;
+
+function LiveProviderField({ saved, onSave }: {
+	saved: LiveProvider;
+	onSave: (next: LiveProvider) => boolean | Promise<boolean>;
+}) {
+	const [draft, setDraft] = useState(saved);
+	const [saving, setSaving] = useState(false);
+	const [failed, setFailed] = useState(false);
+	const dirty = draft !== saved;
+
+	async function save() {
+		if (!dirty || saving) return;
+		setSaving(true);
+		setFailed(false);
+		try {
+			if (!await onSave(draft)) setFailed(true);
+		} finally {
+			setSaving(false);
+		}
+	}
+
+	return <>
+		<SettingsRow label="Provider" testid="live-provider-row">
+			<ThinSelect ariaLabel="Live Voice provider" testid="live-provider" value={draft} disabled={saving}
+				onChange={value => {
+					if (!isLiveProvider(value)) return;
+					setDraft(value);
+					setFailed(false);
+				}}>
+				<option value="codex">ChatGPT plan</option>
+				<option value="openai">GPT Live 1.2 (OpenAI API)</option>
+			</ThinSelect>
+		</SettingsRow>
+		<p className="text-xs text-muted-foreground">
+			Applies to Live Voice and speaking cards on next use. A configured Live Voice endpoint takes precedence.
+			Otherwise, providers never switch automatically.
+		</p>
+		<p className="text-xs text-muted-foreground">
+			GPT Live 1.2 requires an OpenAI API key in Settings → Providers. Audio costs $0.05 per active minute, including silence.
+			WebRTC requires at least 15 seconds of credit to start.
+		</p>
+		{dirty && <div className="flex flex-wrap items-center gap-2">
+			<Button type="button" size="xs" data-testid="save-live-provider" disabled={saving} onClick={() => void save()}>
+				{saving ? "Saving…" : "Save provider"}
+			</Button>
+			{failed && <p role="alert" className="text-xs text-error">Couldn’t confirm the provider. Save again or reopen Settings before using voice.</p>}
+		</div>}
+	</>;
 }
 
 function LivePromptField({
@@ -1125,8 +1177,13 @@ export function AgentSection({
 			</SettingsGroup>
 
 			<SettingsGroup label="Live Voice" testid="group-live-voice">
+				<LiveProviderField
+					key={`provider:${resolvedAgent.liveProvider}`}
+					saved={resolvedAgent.liveProvider}
+					onSave={liveProvider => onSectionChange({ ...latestAgent.current, liveProvider }, stored => stored.liveProvider === liveProvider)}
+				/>
 				<LivePromptField
-					key={agent?.livePrompt ?? ""}
+					key={`prompt:${agent?.livePrompt ?? ""}`}
 					saved={agent?.livePrompt ?? ""}
 					notice={livePromptNotice}
 					onClearNotice={() => setLivePromptNotice(null)}

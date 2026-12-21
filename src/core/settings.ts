@@ -394,6 +394,9 @@ export interface AgentSettings {
 	 *  route); the switch is explicit so users keep a file on disk but run
 	 *  the source default to compare (owner decision 2026-09-19). */
 	prompts?: Record<string, boolean>;
+	/** Live Voice and speaking cards share this choice. API billing is opt-in,
+	 *  never inferred from a stored key or the main tutor's model. */
+	liveProvider?: "codex" | "openai";
 	/** Optional custom instructions appended to Live Voice sessions (e.g.
 	 *  target-language rules, pacing, or how to follow the lesson plan).
 	 *  Absent = default Live Voice tutor instructions only. */
@@ -403,6 +406,10 @@ export interface AgentSettings {
 	 *  the current policy is read per new tool call/job start. Existing
 	 *  sensitive-location/credential denials always win, not a whole-data ban. */
 	fileAccess?: FileAccessSettings;
+}
+
+export function isLiveProvider(value: unknown): value is NonNullable<AgentSettings["liveProvider"]> {
+	return value === "codex" || value === "openai";
 }
 
 /** Upper bound for custom Live Voice instructions (keeps WebRTC signaling payloads bounded). */
@@ -588,7 +595,7 @@ export interface UserSettings {
  *  prompts default off — hence their absence here. */
 export interface FactorySettings {
 	version: number;
-	agent: Required<Pick<AgentSettings, "workerRequestConcurrency">>;
+	agent: Required<Pick<AgentSettings, "workerRequestConcurrency" | "liveProvider">>;
 	general: Required<GeneralSettings>;
 	dictation: Required<DictationSettings>;
 	appearance: {
@@ -619,7 +626,7 @@ export interface FactorySettings {
 
 export const FACTORY_SETTINGS: FactorySettings = {
 	version: CURRENT_SETTINGS_VERSION,
-	agent: { workerRequestConcurrency: 8 },
+	agent: { workerRequestConcurrency: 8, liveProvider: "codex" },
 	general: { autoUpdate: true },
 	dictation: { engine: "deepgram", language: "en", customBaseUrl: "", customModel: "", groqModel: "whisper-large-v3-turbo" },
 	appearance: {
@@ -832,6 +839,7 @@ function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
 	if (tools) out.tools = tools;
 	const prompts = sanitizeBooleanMap(raw.prompts);
 	if (prompts) out.prompts = prompts;
+	if (isLiveProvider(raw.liveProvider)) out.liveProvider = raw.liveProvider;
 	if (typeof raw.livePrompt === "string") {
 		const trimmed = raw.livePrompt.trim();
 		if (trimmed) {

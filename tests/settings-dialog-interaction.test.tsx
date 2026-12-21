@@ -6,6 +6,7 @@ import { parseHTML } from "linkedom";
 import { HostDialog } from "../components/host-dialog.tsx";
 import { InteractionLayersProvider, useInteractionLayers, type CloseOutcome, type InteractionLayersController } from "../components/interaction-layers.tsx";
 import { SettingsDialogProvider, useSettingsDialog } from "../components/settings/settings-dialog.tsx";
+import type { AgentSettings } from "../src/core/settings.ts";
 import { installModalDom } from "./modal-dom.ts";
 
 let root: Root | undefined;
@@ -84,6 +85,56 @@ afterEach(async () => {
 	await act(async () => root?.unmount()); root = undefined;
 	await new Promise(resolve => setTimeout(resolve, 5));
 	restore?.(); restore = undefined; globalThis.fetch = originalFetch;
+});
+
+it("Live Voice billing changes require a separate confirmed save and cannot race another Agent write", async () => {
+	const f = fixture();
+	const otherFetch = globalThis.fetch;
+	const initial = { livePrompt: "One step at a time.", tools: { demo: false } };
+	let agent: AgentSettings = initial;
+	const writes: AgentSettings[] = [];
+	let ignoreProvider = true;
+	const acknowledge = Promise.withResolvers<void>();
+	globalThis.fetch = async (input, init) => {
+		if (String(input) === "/api/settings") return Response.json({ settings: { version: 1, agent } });
+		if (String(input) !== "/api/settings/agent" || init?.method !== "PUT") return otherFetch(input, init);
+		const next: AgentSettings = JSON.parse(String(init.body));
+		writes.push(next);
+		if (!ignoreProvider || next.liveProvider === undefined) agent = next;
+		if (next.liveProvider === "codex") await acknowledge.promise;
+		return Response.json({ settings: { version: 1, agent } });
+	};
+	const select = () => byTest("live-provider") as HTMLSelectElement;
+	const choose = (value: string) => act(async () => {
+		select().querySelector<HTMLOptionElement>(`option[value="${value}"]`)!.selected = true;
+		select().dispatchEvent(new window.Event("change", { bubbles: true }));
+	});
+	const save = () => act(async () => byTest("save-live-provider").click());
+	await f.mount(); await f.open("agent");
+	assert.equal(select().value, "codex");
+	await choose("openai"); await choose("codex");
+	assert.ok(!document.querySelector('[data-testid="save-live-provider"]'));
+	assert.deepEqual(writes, []);
+	await choose("openai");
+	await act(async () => byTest("toggle-tool-research").click());
+	const edited = { ...initial, tools: { demo: false, research: false } };
+	assert.deepEqual(writes, [edited], "an unrelated save must not opt the user in");
+	await save();
+	assert.match(byTest("group-live-voice").querySelector('[role="alert"]')!.textContent!, /confirm the provider/);
+	assert.equal(select().value, "openai", "keep the draft after a mismatched acknowledgement");
+	ignoreProvider = false;
+	await save();
+	assert.deepEqual(agent, { ...edited, liveProvider: "openai" });
+	await f.escape(); await f.open("agent");
+	assert.equal(select().value, "openai");
+	await choose("codex"); await save();
+	assert.equal(select().disabled, true);
+	const count = writes.length;
+	await act(async () => byTest("toggle-tool-demo").click());
+	assert.equal(writes.length, count, "a stale whole-section PUT would silently re-enable paid audio");
+	await act(async () => acknowledge.resolve());
+	assert.equal(select().value, "codex");
+	assert.deepEqual(agent, { ...edited, liveProvider: "codex" });
 });
 
 it("Settings remains painted, mounted and stateful beneath a child; one Escape restores only Settings", async () => {

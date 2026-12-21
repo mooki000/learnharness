@@ -182,6 +182,43 @@ test("a failed start leaves nothing behind and says why", async () => {
 	await assert.rejects(setup().manager.start({ sdpOffer: "  " }), (error: unknown) => error instanceof UtteranceError && error.status === 400);
 });
 
+test("API speaking is blind and accepts late fragments through Stop, not replies or previous takes", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	let configured = false;
+	const { manager, calls } = setup({ getOpenAI: () => ({ apiKey: configured ? "test-key" : undefined }) });
+	const start = (mode?: string) => manager.start({ sdpOffer: "v=0", mode, context: "answer key: 犬は猫を見る" });
+	await assert.rejects(start("openai"), { code: "not_connected" });
+	configured = true;
+	await assert.rejects(start(), { code: "voice_changed" });
+	await assert.rejects(start("codex"), { code: "voice_changed" });
+	const { id } = await start("openai");
+	const call = calls[0]!;
+	assert.doesNotMatch(call.instructions, /犬|猫|Ready/);
+	assert.deepEqual(call.sent, []);
+	call.emit({ type: "session.started", session: { id: "live_test" } });
+	assert.equal(manager.state(id)?.status, "listening");
+	const fragment = (delta: string, role: "user" | "assistant" = "user") => call.emit({ type: "speech.delta", role, delta, start: 0, end: 1000 });
+	fragment("Ready", "assistant");
+	fragment("いぬが");
+	assert.equal(manager.state(id)?.partial, "いぬが");
+	t.mock.timers.tick(900);
+	assert.equal(manager.state(id)?.transcript, "いぬが");
+	const result = manager.stop(id);
+	fragment("ねこをみる");
+	t.mock.timers.tick(900);
+	assert.equal((await result)?.transcript, "いぬがねこをみる");
+	const silent = await start("openai");
+	calls[1]!.emit({ type: "session.started", session: { id: "live_other" } });
+	const empty = manager.stop(silent.id);
+	t.mock.timers.tick(100);
+	assert.equal((await empty)?.transcript, "");
+	const cancelled = await start("openai");
+	await manager.stop(cancelled.id, true);
+	assert.equal(calls[2]!.closed, true);
+	calls[2]!.emit({ type: "speech.delta", role: "user", delta: "遅い", start: 5, end: 20 });
+	assert.equal(manager.state(cancelled.id)?.transcript, "");
+});
+
 test("the HTTP handlers start, read and stop a recording", async () => {
 	const { manager, calls } = setup();
 	const post = (body: string) => handleUtteranceStartRequest(new Request("http://app.test/api/live/utterance", { method: "POST", body }), manager);

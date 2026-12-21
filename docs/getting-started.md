@@ -49,11 +49,11 @@ Choose an engine under **Settings → Providers → Dictation**. Existing Deepgr
 
 Use the microphone or **Mod+D** to start and stop. Review the text before sending. **Esc cancellation discards the pending transcript**; stop normally to keep it. Deepgram's language selector offers its supported regional choices and **Multilingual** recognition. OpenAI, Groq and custom servers receive a generic language hint (for example English rather than British English); **Automatic** sends no hint, and support depends on the model or server. Switching engines retains your saved language choice. Parakeet selects its language automatically. Engines other than Deepgram transcribe the recording after you stop, with a ten-minute recording limit. The selected engine is checked before capture starts. No recording silently falls back to another engine. If transcription fails during a send, the send stops and the error and existing draft remain; already finalized Deepgram words are kept.
 
-## Live voice (`gpt-live-1-codex`)
+## Live voice
 
-Connect **OpenAI Codex** under **Settings → Providers → Subscriptions** (browser login or headless device code), then click **Live** in any session's bottom bar (and optionally choose a voice from the adjacent dropdown).
+Choose the provider for **Live** and speaking exercises in **Settings → Agent → Live Voice**. Connect OpenAI Codex under **Settings → Providers → Subscriptions** for the ChatGPT plan (the default), or add an OpenAI API key under **Providers** and choose **GPT Live 1.2**. The API bills separately, including silence and an initial 15 seconds credited toward each session's duration. [OpenAI's voice pricing](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live). A configured `LH_LIVE_ENDPOINT` overrides this choice.
 
-Audio runs full-duplex over WebRTC between your browser/desktop window and OpenAI's realtime voice session (`gpt-live-1-codex`), while the LearnHarness server keeps your Codex OAuth token server-side and bridges delegations directly to the session's tutor agent—so spoken replies, free-recall answers, and multiple-choice selections stay synchronized with the transcript and question cards, and the tutor's responses are read aloud.
+Click **Live** in a session's bottom bar and use the adjacent menu to choose a voice. Audio travels over WebRTC. The server keeps credentials private, processes transcript events and connects spoken requests to the session's tutor. End the call when finished; muting the microphone does not stop billing. The provider choice does not change your tutor model or dictation engine.
 
 ## Use local files in a session
 

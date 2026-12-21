@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { LIVE_MODEL, type LiveVoiceId } from "../../core/contracts/live.ts";
+import type { LiveFragment } from "./openai.ts";
 
 export const CODEX_LIVE_BASE_URL = "https://chatgpt.com/backend-api";
 export const CODEX_LIVE_SIGNALING_URL = `${CODEX_LIVE_BASE_URL}/codex/realtime/calls?intent=quicksilver&architecture=avas`;
@@ -14,6 +15,9 @@ const ATTESTATION_BUNDLE_ID = "com.openai.codex";
 const attestationSessionId = randomUUID();
 
 export type LiveWireEvent =
+	| LiveFragment
+	| { type: "speech.request"; id: string; offset: number }
+	| { type: "session.closed"; reason: string }
 	| { type: "session.started" | "session.updated"; session: { id: string; instructions?: string } }
 	| { type: "session.context.appended" }
 	| { type: "input_audio.paused" | "input_audio.resumed" }

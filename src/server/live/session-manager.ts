@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
 	DEFAULT_LIVE_VOICE,
 	LIVE_VOICES,
-	isLiveVoice,
+	DEFAULT_OPENAI_LIVE_VOICE,
+	OPENAI_LIVE_VOICES,
 	sanitizeLiveTranscript,
 	upsertLiveTranscript,
 	type LiveAvailability,
@@ -34,6 +35,8 @@ import { sideChats } from "../side-chat.ts";
 import { effectiveSettings, stores } from "../stores.ts";
 import { isTurnRunning } from "../turn-liveness.ts";
 import { runningTurn } from "../turn-runs.ts";
+import { confirmLiveRoute, liveRoute, selectedOpenAI } from "./provider.ts";
+import { LiveDialogue } from "./openai.ts";
 import {
 	buildDelegationContextAppend,
 	buildInputAudioPause,
@@ -103,6 +106,7 @@ export interface LiveSessionDeps {
 	/** How long a delegated turn is followed; tests shorten it. */
 	turnFollowMaxMs?: number;
 	getEndpoint: () => LiveEndpointConfig | undefined;
+	getOpenAI?: typeof selectedOpenAI;
 	refreshCodex: () => Promise<void>;
 	isCodexConnected: () => boolean;
 	leaseCodexAuth: () => Promise<CodexLiveAuth>;
@@ -113,7 +117,7 @@ export interface LiveSessionDeps {
 
 export interface LiveSessionManager {
 	availability(): Promise<LiveAvailability>;
-	start(params: { chatId: string; sdpOffer: string; voice?: string }): Promise<{ liveId: string; sdpAnswer: string; voice: LiveVoiceId }>;
+	start(params: { chatId: string; sdpOffer: string; voice?: string; mode?: string }): Promise<{ liveId: string; sdpAnswer: string; voice: LiveVoiceId }>;
 	subscribe(chatId: string, liveId: string): ReadableStream<Uint8Array> | null;
 	setPaused(chatId: string, liveId: string | undefined, paused: boolean): Promise<boolean>;
 	getTranscript(chatId: string): LiveTranscriptEntry[] | null;
@@ -132,6 +136,7 @@ interface ManagedLiveSession {
 	endError?: string;
 	activeDelegationId?: string;
 	delegationQueue: Promise<void>;
+	dialogue?: LiveDialogue;
 	userText: string;
 	userFinal: boolean;
 	userTurn: number;
@@ -456,7 +461,10 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 		}
 		for (const chunk of chunks) {
 			if (session.ended || !session.transport) return;
-			await session.transport.send(buildDelegationContextAppend(delegationItemId, chunk, channel));
+			await session.transport.send(session.dialogue ? {
+				type: channel === "commentary" ? "session.thinking.append" : "session.commentary.append",
+				delegation_id: delegationItemId, content: chunk,
+			} : buildDelegationContextAppend(delegationItemId, chunk, channel));
 		}
 	}
 	async function answerViaSideChat(
@@ -592,13 +600,14 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 	}
 
 	async function availability(): Promise<LiveAvailability> {
-		let endpoint: LiveEndpointConfig | undefined;
-		try {
-			endpoint = deps.getEndpoint();
-		} catch {
-			endpoint = undefined;
+		const route = liveRoute(deps);
+		if (route.mode === "openai") {
+			return {
+				available: Boolean(route.openAIKey), mode: route.mode, voices: OPENAI_LIVE_VOICES, defaultVoice: DEFAULT_OPENAI_LIVE_VOICE,
+				...(!route.openAIKey ? { reason: "not_connected" as const } : {}),
+			};
 		}
-		if (endpoint) {
+		if (route.mode === "endpoint") {
 			return { available: true, mode: "endpoint", voices: LIVE_VOICES, defaultVoice: DEFAULT_LIVE_VOICE };
 		}
 		await deps.refreshCodex().catch(() => {});
@@ -612,22 +621,17 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 		};
 	}
 
-	async function start(params: { chatId: string; sdpOffer: string; voice?: string }): Promise<{ liveId: string; sdpAnswer: string; voice: LiveVoiceId }> {
+	async function start(params: { chatId: string; sdpOffer: string; voice?: string; mode?: string }): Promise<{ liveId: string; sdpAnswer: string; voice: LiveVoiceId }> {
 		const record = deps.getChat(params.chatId);
 		if (!record) throw new LiveSessionError(404, "not_found", "Unknown chat");
 		if (typeof params.sdpOffer !== "string" || !params.sdpOffer.trim()) {
 			throw new LiveSessionError(400, "invalid_offer", "A non-empty WebRTC SDP offer is required.");
 		}
-		const voice: LiveVoiceId = isLiveVoice(params.voice) ? params.voice : DEFAULT_LIVE_VOICE;
+		const { mode, openAIKey, endpoint } = confirmLiveRoute(deps, params.mode, LiveSessionError);
+		const voices = mode === "openai" ? OPENAI_LIVE_VOICES : LIVE_VOICES;
+		const voice = voices.find(v => v.value === params.voice)?.value ?? (mode === "openai" ? DEFAULT_OPENAI_LIVE_VOICE : DEFAULT_LIVE_VOICE);
 
-		let endpoint: LiveEndpointConfig | undefined;
-		try {
-			endpoint = deps.getEndpoint();
-		} catch (error) {
-			throw new LiveSessionError(500, "invalid_endpoint", error instanceof Error ? error.message : "Invalid live endpoint configuration.");
-		}
-
-		if (!endpoint) {
+		if (mode === "codex") {
 			await deps.refreshCodex().catch(() => {});
 			if (!deps.isCodexConnected()) {
 				throw new LiveSessionError(503, "not_connected", "Live Voice requires an active OpenAI Codex connection in Providers.");
@@ -662,7 +666,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 			subjectNotes,
 			...sessionContext,
 		});
-		const sessionSeed = endpoint
+		const sessionSeed = mode !== "codex"
 			? undefined
 			: buildTutorLiveSessionSeed({
 				sessionTitle: freshRecord.title,
@@ -672,7 +676,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 				...sessionContext,
 			});
 		const sessionAbort = new AbortController();
-		const codexWatcher = endpoint ? undefined : deps.watchCodexAbort();
+		const codexWatcher = mode === "codex" ? deps.watchCodexAbort() : undefined;
 		const onCodexAbort = () => { void session.stop("OpenAI Codex connection changed or disconnected."); };
 		codexWatcher?.controller.signal.addEventListener("abort", onCodexAbort, { once: true });
 
@@ -706,6 +710,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 				if (session.ended) return;
 				session.ended = true;
 				session.endError = error;
+				session.dialogue?.clear();
 				if (session.detachTimer) { clearTimeout(session.detachTimer); session.detachTimer = undefined; }
 				sessionAbort.abort();
 				session.releaseAbort?.();
@@ -731,6 +736,23 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 			void session.transport.send(buildSessionContextAppend(sessionSeed, "commentary")).catch(() => {});
 		};
 
+		const delegate = (id: string, text: string) => {
+			session.delegationQueue = session.delegationQueue.then(() => text
+				? handleDelegation(session, id, text)
+				: sendDelegationText(session, id, "I didn't catch that. Please repeat the last phrase."))
+				.catch(() => {});
+		};
+		if (mode === "openai") {
+			session.dialogue = new LiveDialogue((role, text, fresh) => {
+				if (fresh) {
+					const previous = role === "user" ? session.userText : session.assistantText;
+					if (previous) emitTranscript(session, role, previous, true);
+					if (role === "user") session.userTurn++;
+					else session.assistantTurn++;
+				}
+				emitTranscript(session, role, text, false);
+			}, delegate);
+		}
 		const onWireEvent = (event: LiveWireEvent) => {
 			if (session.ended) return;
 			switch (event.type) {
@@ -741,6 +763,15 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 					);
 					maybeSeedSessionContext();
 					if (!session.activeDelegationId) setPhase(session, session.paused ? "paused" : "listening");
+					break;
+				case "speech.delta":
+					session.dialogue?.fragment(event);
+					break;
+				case "speech.request":
+					session.dialogue?.request(event.id, event.offset);
+					break;
+				case "session.closed":
+					void session.stop(event.reason === "remote_hangup" || event.reason === "close_requested" ? undefined : "GPT Live ended the session.");
 					break;
 				case "session.context.appended":
 					logLiveDiagnostic(`[live] context-seeded (${params.chatId})`);
@@ -796,9 +827,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 						.join("\n")
 						.trim();
 					if (!text) break;
-					session.delegationQueue = session.delegationQueue
-						.then(() => handleDelegation(session, event.item.id, text))
-						.catch(() => {});
+					delegate(event.item.id, text);
 					break;
 				}
 				case "error":
@@ -817,7 +846,8 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 			instructions,
 			voice,
 			endpoint,
-			getCodexAuth: endpoint ? undefined : () => deps.leaseCodexAuth(),
+			openAIKey,
+			getCodexAuth: mode === "codex" ? () => deps.leaseCodexAuth() : undefined,
 			signal: sessionAbort.signal,
 			onEvent: onWireEvent,
 		});
@@ -833,6 +863,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 			}
 			throw new LiveSessionError(502, "connect_failed", error instanceof Error ? error.message : "Failed to connect Live Voice.");
 		}
+		if (session.ended) throw new LiveSessionError(502, "connect_failed", session.endError ?? "Live Voice ended during setup.");
 		session.connected = true;
 		maybeSeedSessionContext();
 		const sdpAnswer = transport.sdpAnswer;
@@ -908,7 +939,8 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 		if (!session || session.ended || !session.transport) return false;
 		if (liveId && session.liveId !== liveId) return false;
 		try {
-			await session.transport.send(paused ? buildInputAudioPause() : buildInputAudioResume());
+			await session.transport.send(session.dialogue ? { type: paused ? "session.input_audio.mute" : "session.input_audio.unmute" }
+				: paused ? buildInputAudioPause() : buildInputAudioResume());
 		} catch {
 			return false;
 		}
@@ -928,6 +960,7 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 	function clearTranscript(chatId: string): boolean {
 		const active = sessions.get(chatId);
 		if (active) {
+			active.dialogue?.clear();
 			active.transcriptHistory = [];
 			active.lastTranscript = undefined;
 			active.userText = "";
@@ -989,6 +1022,7 @@ function defaultDeps(): LiveSessionDeps {
 		isRunning: (chatId) => isTurnRunning(chatId),
 		getRunningTurn: (chatId) => runningTurn(chatId),
 		getEndpoint: () => resolveLiveEndpointConfig(),
+		getOpenAI: selectedOpenAI,
 		refreshCodex: () => refreshSubscriptionModels(),
 		isCodexConnected: () => nativeSubscriptionConnected("openai-codex"),
 		leaseCodexAuth: async () => {
@@ -1018,9 +1052,9 @@ export async function liveAvailabilityResponse(): Promise<Response> {
 }
 
 export async function handleLiveStartRequest(chatId: string, request: Request): Promise<Response> {
-	let body: { sdpOffer?: unknown; voice?: unknown };
+	let body: { sdpOffer?: unknown; voice?: unknown; mode?: unknown };
 	try {
-		body = (await request.json()) as { sdpOffer?: unknown; voice?: unknown };
+		body = await request.json();
 	} catch {
 		return Response.json({ error: "Invalid JSON body" }, { status: 400 });
 	}
@@ -1029,6 +1063,7 @@ export async function handleLiveStartRequest(chatId: string, request: Request): 
 			chatId,
 			sdpOffer: typeof body.sdpOffer === "string" ? body.sdpOffer : "",
 			voice: typeof body.voice === "string" ? body.voice : undefined,
+			mode: typeof body.mode === "string" ? body.mode : undefined,
 		});
 		return Response.json(result);
 	} catch (error) {

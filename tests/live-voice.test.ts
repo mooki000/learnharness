@@ -220,6 +220,103 @@ test("resolveSpokenInput grades spoken quiz picks, free-recall explain answers, 
 	}
 });
 
+test("GPT Live 1.2 uses the selected API voice, delegates the right speech once and ends on the public protocol", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const socket = new FakeSocket();
+	const requested: unknown[] = [];
+	const refuse = () => { throw new Error("must not use Codex"); };
+	let key: string | undefined;
+	const manager = createLiveSessionManager({
+		getEndpoint: () => undefined, getOpenAI: () => ({ apiKey: key }),
+		isCodexConnected: refuse, watchCodexAbort: refuse, refreshCodex: refuse, leaseCodexAuth: refuse,
+		getChat: () => ({ id: "app-id", messages: [] }),
+		getLiveContext: async () => "Japanese note",
+		getRunningTurn: () => undefined, steerChat: refuse, isRunning: () => false,
+		runChatInput: async (_id, input, options) => {
+			requested.push({ input, options });
+			return new Response(null);
+		},
+		createTransport: options => new LiveTransport({
+			...options,
+			fetch: async (url, init) => {
+				assert.equal(url, "https://api.openai.com/v1/live/sessions");
+				assert.equal(init?.redirect, "error");
+				assert.equal(new Headers(init?.headers).get("authorization"), "Bearer test-key");
+				const { session, transport } = JSON.parse(String(init?.body));
+				assert.match(session.instructions, /Japanese note/);
+				assert.equal(session.model, "gpt-live-1.2");
+				assert.equal(session.store, false);
+				assert.equal(session.audio.output.voice, "shida");
+				assert.deepEqual(session.client.data_channel.allowed_client_events, []);
+				assert.equal(transport.type, "webrtc");
+				return Response.json({ session: { id: "live_test" }, transport: { type: "webrtc", sdp: "v=0\r\ns=answer" } });
+			},
+			createWebSocket: (url, headers) => {
+				assert.equal(url, "wss://api.openai.com/v1/live/sessions/live_test/attach");
+				assert.deepEqual(headers, { Authorization: "Bearer test-key" });
+				queueMicrotask(() => socket.open());
+				return socket;
+			},
+		}),
+	});
+	const params = { chatId: "app-id", mode: "openai", sdpOffer: "v=0\r\nm=audio 9 RTP/AVP 0", voice: "shida" };
+	assert.equal((await manager.availability()).available, false);
+	await assert.rejects(manager.start(params), { code: "not_connected" });
+	key = "test-key";
+	const status = await manager.availability();
+	assert.equal(status.mode, "openai");
+	assert(!JSON.stringify(status).includes(key));
+	await assert.rejects(manager.start({ ...params, mode: "codex" }), { code: "voice_changed" });
+	await assert.rejects(manager.start({ ...params, sdpOffer: params.sdpOffer + "\r\nm=video 9" }), /audio-only/);
+	const { liveId } = await manager.start(params);
+	const fragment = (delta: string, start: number, speaker = "input") => socket.receive({
+		type: `session.${speaker}_transcript.delta`, delta, start_ms: start, end_ms: start + 100,
+	});
+	const request = (id: string, offset: number) => socket.receive({ type: "session.delegation.created", delegation: { target: "client", id }, offset_ms: offset });
+	fragment("はい", 100);
+	fragment("はい", 200);
+	fragment("しつもん", 300, "output");
+	request("del_1", 600);
+	fragment(" もう一度", 400);
+	request("del_1", 600);
+	fragment("次", 900);
+	t.mock.timers.tick(700);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(requested, [{ input: { type: "text", text: "はいはい もう一度" }, options: { live: true } }]);
+	assert(socket.sent.some(s => JSON.parse(s).type === "session.commentary.append" && JSON.parse(s).delegation_id === "del_1"));
+	request("del_2", 1200);
+	t.mock.timers.tick(700);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(requested.at(-1), { input: { type: "text", text: "次" }, options: { live: true } });
+	request("del_empty", 1600);
+	t.mock.timers.tick(700);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(requested.length, 2);
+	assert.match(socket.sent.at(-1)!, /repeat the last phrase/);
+	assert(await manager.setPaused("app-id", liveId, true));
+	assert(await manager.setPaused("app-id", liveId, false));
+	assert.deepEqual(socket.sent.slice(-2).map(s => JSON.parse(s).type), ["session.input_audio.mute", "session.input_audio.unmute"]);
+	assert.equal(manager.getTranscript("app-id")?.find(item => item.role === "assistant")?.text, "しつもん");
+	request("del_pending", 2000);
+	const stopped = manager.stop("app-id", liveId);
+	socket.receive({ type: "session.closed", reason: "close_requested" });
+	await stopped;
+	t.mock.timers.tick(900);
+	assert(socket.closed);
+	assert.equal(requested.length, 2);
+});
+
+test("API rejects failed signaling without reflecting body, following redirects or retrying a paid creation", async () => {
+	let requests = 0;
+	const call = new LiveTransport({
+		sdpOffer: "v=0\r\nm=audio 9", sessionId: "local", instructions: "test", openAIKey: "fixture", voice: "harema",
+		fetch: async () => { requests++; return new Response("private provider payload", { status: 403 }); },
+		onEvent: () => {},
+	});
+	await assert.rejects(call.connect(), e => e instanceof Error && /403/.test(e.message) && !/private provider payload/.test(e.message));
+	assert.equal(requests, 1);
+});
+
 test("LiveTransport signals Codex with quicksilver headers, connects sideband WS, and closes cleanly", async () => {
 	let fetchUrl = "";
 	let fetchHeaders = new Headers();
