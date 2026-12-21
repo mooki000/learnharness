@@ -1288,7 +1288,7 @@ export function Chat({
 	const retryable = !pluginOwnsDock && (status === "ready" || status === "error") && !busy && !compacting && endsInFailedTurn(nativeMessages);
 	const retryFailedTurn = () => retryFailedResponse(send, draftRef);
 	const sendAllowed = !pluginOwnsDock && reconciliation === "ready" && !pending && !activeProblem && !compacting && !submissionRunner.occupied;
-	const transcriptPanel = useTranscriptPanel(surfaceTarget, liveVoice, !sendAllowed || busy);
+	const transcriptPanel = useTranscriptPanel(surfaceTarget, liveVoice);
 	const pendingTextTarget = textTarget();
 	const pendingTextInput = !!pendingTextTarget && !!pluginManager?.hasPendingSubmissionInput(pendingTextTarget);
 	const pendingThinkingTarget = thinkingTarget();

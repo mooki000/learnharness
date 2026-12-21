@@ -88,53 +88,6 @@ afterEach(async () => {
 	restore?.(); restore = undefined; globalThis.fetch = originalFetch;
 });
 
-it("Live Voice billing changes require a separate confirmed save and cannot race another Agent write", async () => {
-	const f = fixture();
-	const otherFetch = globalThis.fetch;
-	const initial = { livePrompt: "One step at a time.", tools: { demo: false } };
-	let agent: AgentSettings = initial;
-	const writes: AgentSettings[] = [];
-	let ignoreProvider = true;
-	const acknowledge = Promise.withResolvers<void>();
-	globalThis.fetch = async (input, init) => {
-		if (String(input) === "/api/settings") return Response.json({ settings: { version: 1, agent } });
-		if (String(input) !== "/api/settings/agent" || init?.method !== "PUT") return otherFetch(input, init);
-		const next: AgentSettings = JSON.parse(String(init.body));
-		writes.push(next);
-		if (!ignoreProvider || next.liveProvider === undefined) agent = next;
-		if (next.liveProvider === "codex") await acknowledge.promise;
-		return Response.json({ settings: { version: 1, agent } });
-	};
-	const select = () => byTest("live-provider") as HTMLButtonElement;
-	const choose = (value: string) => chooseDropdown(select(), value);
-	const save = () => act(async () => byTest("save-live-provider").click());
-	await f.mount(); await f.open("agent");
-	assert.match(select().textContent!, /ChatGPT plan/);
-	await choose("openai"); await choose("codex");
-	assert.ok(!document.querySelector('[data-testid="save-live-provider"]'));
-	assert.deepEqual(writes, []);
-	await choose("openai");
-	await act(async () => byTest("toggle-tool-research").click());
-	const edited = { ...initial, tools: { demo: false, research: false } };
-	assert.deepEqual(writes, [edited], "an unrelated save must not opt the user in");
-	await save();
-	assert.match(byTest("group-live-voice").querySelector('[role="alert"]')!.textContent!, /confirm the provider/);
-	assert.match(select().textContent!, /GPT Live 1\.2/, "keep the draft after a mismatched acknowledgement");
-	ignoreProvider = false;
-	await save();
-	assert.deepEqual(agent, { ...edited, liveProvider: "openai" });
-	await f.escape(); await f.open("agent");
-	assert.match(select().textContent!, /GPT Live 1\.2/);
-	await choose("codex"); await save();
-	assert.equal(select().disabled, true);
-	const count = writes.length;
-	await act(async () => byTest("toggle-tool-demo").click());
-	assert.equal(writes.length, count, "a stale whole-section PUT would silently re-enable paid audio");
-	await act(async () => acknowledge.resolve());
-	assert.match(select().textContent!, /ChatGPT plan/);
-	assert.deepEqual(agent, { ...edited, liveProvider: "codex" });
-});
-
 it("Settings remains painted, mounted and stateful beneath a child; one Escape restores only Settings", async () => {
 	const f = fixture(); await f.mount(); await f.open();
 	const frame = byTest("settings-dialog"), content = byTest("settings-content");

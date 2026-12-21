@@ -37,7 +37,9 @@ import { providerEventNote } from "../agent/provider-events.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { getPluginAgentContributions, getPluginHost } from "./plugins.ts";
 import { gatherTurnContext, type TurnContextInput } from "./plugin-turn-context.ts";
-import { handoffContext } from "../core/live-handoff.ts";
+import { newestVoiceTurns, voiceNote } from "../core/live-note.ts";
+import type { ChatWriteOptions } from "../core/ports.ts";
+import { onCall } from "./live/presence.ts";
 import { activeProblemOf } from "../core/native-messages.ts";
 import type { QuestionAnswerData } from "../core/question-core.ts";
 import { preparePluginQuestionSubmission, reconcilePluginQuestionCompatibility, type QuestionTypeResolver } from "./plugin-questions.ts";
@@ -305,9 +307,8 @@ export async function handleChatInput(
 	gatherContext: ((query: TurnContextInput) => Promise<string | undefined>) | undefined = buildAgent
 		? undefined
 		: async (query) => gatherTurnContext(await getPluginHost(), query),
-	// FORK: set by Live Voice for a delegated spoken turn. Only plugins hear of it (as `live`
-	// in the turn-context query); it is not stored and changes no message.
-	options: { live?: boolean; handoffId?: string } = {},
+	// FORK: this input is the lesson turn a waiting request of the voice starts (live/requests.ts).
+	options: { voiceRequest?: string } = {},
 ): Promise<Response> {
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
@@ -572,7 +573,6 @@ export async function handleChatInput(
 			turnContext = await gatherContext({
 				chatId, kind: answering ? "answer" : "message", text: input.type === "text" ? input.text : "",
 				agent: record.kind === "practice" ? "practice" : hasProbeDone(record.messages) ? "teacher" : "prober",
-				...(options.live ? { live: true as const } : {}),
 				...(input.type === "plugin-question-answer" ? { answer: input.answer } : input.type === "answer" ? { answer: withoutImages(input.answer) } : {}),
 			});
 		} catch (error) { console.error("[plugins] Turn context unavailable:", error); }
@@ -637,12 +637,12 @@ export async function handleChatInput(
 	// Every pre-handoff exit closes waiting views and releases its own claim.
 	try {
 	let appends;
-	const handoff = record.liveHandoff;
-	// An immediate handoff can race a new card, cancellation or another
-	// view's answer during preflight. Never post a stale synthetic request.
-	const blocked = !!handoff && (hasUnresolvedQuestion(record.messages) || !!activeProblemOf(record.messages));
-	if (options.handoffId && (options.handoffId !== handoff?.id || blocked || record.messages.at(-1)?.id !== initialRecord.messages.at(-1)?.id)) {
-		return Response.json({ error: "The lesson or voice request changed." }, { status: 409 });
+	const voiceRequest = record.liveRequest;
+	const busyScreen = hasUnresolvedQuestion(record.messages) || !!activeProblemOf(record.messages);
+	// A request can race a new card, its cancellation or another view's
+	// answer during preflight. Never post a stale one.
+	if (options.voiceRequest && (options.voiceRequest !== voiceRequest?.id || busyScreen || record.messages.at(-1)?.id !== initialRecord.messages.at(-1)?.id)) {
+		return Response.json({ error: "The lesson or the voice request changed." }, { status: 409 });
 	}
 	try {
 		assertPluginQuestionInputAllowed(record.messages, input);
@@ -707,16 +707,20 @@ export async function handleChatInput(
 		return settledTurnResponse(); // the cheap terminal — no beginTurn, no turn
 	}
 
-	// A queued request rides an actual answer, never the question, a
+	// The tutor hears of the call, and takes what the voice asked for, with an
+	// answer or a message that wakes it: never with a question, a
 	// continuation, an interruption or a retry. Keep tool-call adjacency.
-	let consumeHandoff: string | undefined;
-	if (handoff && !options.live && record.liveHandoff?.id === handoff.id &&
-		(answering || (input.type === "text" && !blocked)) && !activeProblemOf(record.messages)) {
-		const context = [turnContext, handoffContext(handoff, record.liveTranscript ?? [])].filter(Boolean).join("\n\n");
-		const enriched = answering ? withAnswerContext(appends, context, record.messages) : withTurnContext(appends, context, record.messages);
-		if (enriched !== appends) {
-			appends = enriched;
-			consumeHandoff = handoff.id;
+	let tookVoice: ChatWriteOptions["tookVoice"];
+	if (answering ? !activeProblemOf(record.messages) : input.type === "text" && !busyScreen) {
+		const history = record.liveTranscript ?? [], request = record.liveRequest;
+		const heard = voiceNote({ history, seen: record.liveSeen, request, onCall: onCall(chatId) });
+		if (heard) {
+			const context = [turnContext, heard].filter(Boolean).join("\n\n");
+			const enriched = answering ? withAnswerContext(appends, context, record.messages) : withTurnContext(appends, context, record.messages);
+			if (enriched !== appends) {
+				appends = enriched;
+				tookVoice = { seen: newestVoiceTurns(history), ...(request ? { request: request.id } : {}) };
+			}
 		}
 	}
 
@@ -792,7 +796,7 @@ export async function handleChatInput(
 		// native session. Keep the saved hint; AGY re-proves it before reuse.
 		if (!buildAgent && conversation.provider !== ANTIGRAVITY_PROVIDER) void closeLiveAcpSession(chatId);
 		if (!stagedAutomatic) {
-			stores.chatStore.saveMessages(chatId, merged, consumeHandoff ? { ...writeOptions, consumeLiveHandoff: consumeHandoff } : writeOptions);
+			stores.chatStore.saveMessages(chatId, merged, tookVoice ? { ...writeOptions, tookVoice } : writeOptions);
 			inputSaved = true;
 		}
 	} catch (err) {
@@ -882,7 +886,7 @@ export async function handleChatInput(
 	const contributions = pluginContributions;
 	const agentOpts: AgentBuildOptions = {
 		pluginContributions: contributions && learnerMessageId
-			? (context, reserved) => contributions({ ...context, learnerMessageId, ...(options.live ? { live: true } : {}) }, reserved)
+			? (context, reserved) => contributions({ ...context, learnerMessageId }, reserved)
 			: contributions,
 		engine,
 		callPurpose,

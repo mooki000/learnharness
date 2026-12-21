@@ -67,9 +67,11 @@ Use **Settings → Agent → Tools → Session tools** to control whether the ma
 
 ## Live voice
 
-Choose the provider for **Live** and speaking exercises in **Settings → Agent → Live Voice**. Connect OpenAI Codex under **Settings → Providers → Subscriptions** for the ChatGPT plan (the default), or add an OpenAI API key under **Providers** and choose **GPT Live 1.2**. The API bills separately, including silence and an initial 15 seconds credited toward each session's duration. [OpenAI's voice pricing](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live). A configured `LH_LIVE_ENDPOINT` overrides this choice.
+**Live** in a session's bottom bar opens a spoken conversation with GPT Live 1.2, in your browser over WebRTC. It needs an OpenAI API key under **Settings → Providers**. The menu beside it chooses the voice; **Settings → Agent → Live Voice** holds your own instructions for these calls.
 
-Click **Live** in a session's bottom bar and use the adjacent menu to choose a voice. Audio travels over WebRTC. The server keeps credentials private, processes transcript events and connects spoken requests to the session's tutor. End the call when finished; muting the microphone does not stop billing. The provider choice does not change your tutor model or dictation engine.
+Just talk. The voice knows the lesson, leads the conversation and decides when something is better done on screen: then your lesson's tutor puts an exercise there while the call goes on. If a question is still open, the exercise comes after it, and the transcript shows what is next. Say that you want to leave the open question and it is set aside, unanswered. After you answer on screen, the voice hears how it went.
+
+The call goes on hold by itself while a card plays or records audio. The transcript opens beside the lesson and stays there afterwards; the tutor reads what was said with its next turn. Your key pays for the call, [$0.05 a minute](https://developers.openai.com/api/docs/pricing#live-session-duration) while it is open, silence, pause and mute included, and at least 15 seconds. A call nobody uses ends after ten minutes.
 
 ## Use local files in a session
 

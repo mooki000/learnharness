@@ -364,51 +364,6 @@ function MenuTrigger({
 	return hint ? <Hint label={hint}>{button}</Hint> : button;
 }
 
-type LiveProvider = NonNullable<AgentSettings["liveProvider"]>;
-
-function LiveProviderField({ saved, onSave }: {
-	saved: LiveProvider;
-	onSave: (next: LiveProvider) => boolean | Promise<boolean>;
-}) {
-	const [draft, setDraft] = useState(saved);
-	const [saving, setSaving] = useState(false);
-	const [failed, setFailed] = useState(false);
-	const dirty = draft !== saved;
-
-	async function save() {
-		if (!dirty || saving) return;
-		setSaving(true);
-		setFailed(false);
-		try {
-			if (!await onSave(draft)) setFailed(true);
-		} finally {
-			setSaving(false);
-		}
-	}
-
-	return <>
-		<SettingsRow label="Provider" testid="live-provider-row">
-			<ThinSelect<LiveProvider> ariaLabel="Live Voice provider" testid="live-provider" value={draft} disabled={saving}
-				options={[{ value: "codex", label: "ChatGPT plan" }, { value: "openai", label: "GPT Live 1.2 (OpenAI API)" }]}
-				onChange={value => { setDraft(value); setFailed(false); }} />
-		</SettingsRow>
-		<p className="text-xs text-muted-foreground">
-			Applies to Live Voice and speaking cards on next use. A configured Live Voice endpoint takes precedence.
-			Otherwise, providers never switch automatically.
-		</p>
-		<p className="text-xs text-muted-foreground">
-			GPT Live 1.2 requires an OpenAI API key in Settings → Providers. Audio costs $0.05 per active minute, including silence.
-			WebRTC requires at least 15 seconds of credit to start.
-		</p>
-		{dirty && <div className="flex flex-wrap items-center gap-2">
-			<Button type="button" size="xs" data-testid="save-live-provider" disabled={saving} onClick={() => void save()}>
-				{saving ? "Saving…" : "Save provider"}
-			</Button>
-			{failed && <p role="alert" className="text-xs text-error">Couldn’t confirm the provider. Save again or reopen Settings before using voice.</p>}
-		</div>}
-	</>;
-}
-
 function LivePromptField({
 	saved,
 	notice,
@@ -1171,11 +1126,10 @@ export function AgentSection({
 			</SettingsGroup>
 
 			<SettingsGroup label="Live Voice" testid="group-live-voice">
-				<LiveProviderField
-					key={`provider:${resolvedAgent.liveProvider}`}
-					saved={resolvedAgent.liveProvider}
-					onSave={liveProvider => onSectionChange({ ...latestAgent.current, liveProvider }, stored => stored.liveProvider === liveProvider)}
-				/>
+				<p className="text-xs text-muted-foreground">
+					Live Voice and speaking cards use GPT Live 1.2 with your OpenAI API key (Settings → Providers).
+					A call costs $0.05 a minute while it is open and ends by itself after ten quiet minutes.
+				</p>
 				<LivePromptField
 					key={`prompt:${agent?.livePrompt ?? ""}`}
 					saved={agent?.livePrompt ?? ""}

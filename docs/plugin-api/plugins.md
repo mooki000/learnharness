@@ -2525,7 +2525,6 @@ export interface PluginToolContext {
     readonly chatId: string;
     readonly agent: PluginAgentKind;
     readonly learnerMessageId?: string;
-    readonly live?: true;
 }
 ```
 
@@ -2536,7 +2535,6 @@ export interface PluginToolContext {
 - [chatId](#plugintoolcontext-chatid)
 - [agent](#plugintoolcontext-agent)
 - [learnerMessageId](#plugintoolcontext-learnermessageid)
-- [live](#plugintoolcontext-live)
 
 ### PluginToolContext chatId
 
@@ -2557,15 +2555,6 @@ Absent for retries, continuations, answers and background work.
 
 ```ts
 readonly learnerMessageId?: string;
-```
-
-### PluginToolContext live
-
-Only on a fresh learner message delegated by a two-way voice call.
-Not a recording exercise, quiz answer, typed message or retry.
-
-```ts
-readonly live?: true;
 ```
 
 ## PluginToolRenderer

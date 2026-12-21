@@ -32,7 +32,6 @@ The SDK is **type-only**. Call the contexts supplied by LearnHarness, not runtim
 - [contracts-models](contracts-models.md)
 - [contracts-plan](contracts-plan.md)
 - [events](events.md)
-- [live-handoff](live-handoff.md)
 - [native-messages](native-messages.md)
 - [phases](phases.md)
 - [plugin-agents](plugin-agents.md)
@@ -256,6 +255,8 @@ These are reachable through public data, event, inheritance or helper-type relat
 - [GraphEdge](contracts-graph.md#graphedge) — `contracts-graph`
 - [ProvenancePoint](contracts-graph.md#provenancepoint) — `contracts-graph`
 - [JobUsage](contracts-jobs.md#jobusage) — `contracts-jobs`
+- [LiveRequest](contracts-live.md#liverequest) — `contracts-live`
+- [LiveSeen](contracts-live.md#liveseen) — `contracts-live`
 - [LiveTranscriptEntry](contracts-live.md#livetranscriptentry) — `contracts-live`
 - [CatalogDefaults](contracts-models.md#catalogdefaults) — `contracts-models`
 - [CatalogProvider](contracts-models.md#catalogprovider) — `contracts-models`
@@ -268,9 +269,6 @@ These are reachable through public data, event, inheritance or helper-type relat
 - [ServerEvent](events.md#serverevent) — `events`
 - [ServerEvents](events.md#serverevents) — `events`
 - [ServerEventType](events.md#servereventtype) — `events`
-- [LiveFocus](live-handoff.md#livefocus) — `live-handoff`
-- [LiveHandoff](live-handoff.md#livehandoff) — `live-handoff`
-- [livePractice](live-handoff.md#livepractice) — `live-handoff`
 - [LhMarkerMessage](native-messages.md#lhmarkermessage) — `native-messages`
 - [LhMessage](native-messages.md#lhmessage) — `native-messages`
 - [Phase3](phases.md#phase3) — `phases`
@@ -306,4 +304,4 @@ These are reachable through public data, event, inheritance or helper-type relat
 
 Standard JavaScript/DOM types (`Promise`, `AbortSignal`, `File`, `HTMLElement`, and utility types) use their standard contracts. Pi model/messages/tools and TypeBox schemas use the exact peer versions declared by the bundled SDK's `package.json`. Supply those peers when typechecking; they are development types, not permission to import private LearnHarness runtime modules.
 
-Coverage: **180 public types**, **63 supporting declarations**, **1101 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.
+Coverage: **180 public types**, **62 supporting declarations**, **1101 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.

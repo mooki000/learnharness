@@ -1,42 +1,31 @@
-/**
- * Browser-safe contracts for Live Voice. Codex and custom endpoints share
- * the original model and voices; the OpenAI API has its own voice catalog.
- */
+/** Browser-safe contracts for Live Voice: one GPT Live call beside a lesson. */
 
-import type { LiveFocus } from "../live-handoff.ts";
-export const LIVE_MODEL = "gpt-live-1-codex";
+/** What the voice asked the lesson to put on screen, kept until a turn can take it.
+ * `user` and `assistant` bookmark the voice turns that led to it. */
+export interface LiveRequest {
+	id: string;
+	request: string;
+	user: number;
+	assistant: number;
+}
+/** The newest voice turns the lesson's tutor has been told about. */
+export type LiveSeen = Pick<LiveRequest, "user" | "assistant">;
 
 export const LIVE_VOICES = [
-	{ value: "arbor", label: "Arbor" },
-	{ value: "breeze", label: "Breeze" },
-	{ value: "cove", label: "Cove" },
-	{ value: "ember", label: "Ember" },
-	{ value: "juniper", label: "Juniper" },
-	{ value: "maple", label: "Maple" },
-	{ value: "sol", label: "Sol" },
-	{ value: "spruce", label: "Spruce" },
-	{ value: "vale", label: "Vale" },
-] as const;
-
-export const OPENAI_LIVE_VOICES = [
 	{ value: "harema", label: "Harema (Japanese)" },
 	{ value: "shida", label: "Shida (Japanese)" },
 	{ value: "marin", label: "Marin" },
 	{ value: "cedar", label: "Cedar" },
 ] as const;
-
-export type LiveVoiceId = (typeof LIVE_VOICES | typeof OPENAI_LIVE_VOICES)[number]["value"];
-
-export const DEFAULT_LIVE_VOICE: LiveVoiceId = "sol";
-export const DEFAULT_OPENAI_LIVE_VOICE: LiveVoiceId = "harema";
+export type LiveVoiceId = (typeof LIVE_VOICES)[number]["value"];
+export const DEFAULT_LIVE_VOICE: LiveVoiceId = "harema";
 
 export function isLiveVoice(value: unknown): value is LiveVoiceId {
-	return typeof value === "string" && (
-		LIVE_VOICES.some((voice) => voice.value === value) || OPENAI_LIVE_VOICES.some((voice) => voice.value === value)
-	);
+	return LIVE_VOICES.some((voice) => voice.value === value);
 }
 
-export type LivePhase = "idle" | "connecting" | "listening" | "paused" | "working" | "speaking" | "muted" | "error";
+/** `held`: the call stays open but neither listens nor speaks while the page plays or records audio. */
+export type LivePhase = "idle" | "connecting" | "listening" | "paused" | "held" | "working" | "speaking" | "muted" | "error";
 
 export interface LiveTranscriptEntry {
 	role: "user" | "assistant";
@@ -89,18 +78,16 @@ export function sanitizeLiveTranscript(
 	}
 	return out;
 }
+
 export interface LiveAvailability {
 	available: boolean;
-	mode: "codex" | "openai" | "endpoint";
-	reason?: "not_connected";
-	voices: readonly { value: LiveVoiceId; label: string }[];
+	voices: typeof LIVE_VOICES;
 	defaultVoice: LiveVoiceId;
 }
 
 export type LiveClientEvent =
 	| { type: "phase"; phase: LivePhase }
 	| { type: "transcript"; entry: LiveTranscriptEntry }
-	| { type: "delegated"; text: string }
-	| { type: "handoff"; focus: LiveFocus }
 	| { type: "error"; message: string }
-	| { type: "ended"; error?: string };
+	/** `quiet`: nobody used the call for a while, so it was closed. */
+	| { type: "ended"; error?: string; quiet?: true };

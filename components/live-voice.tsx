@@ -3,17 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AudioLinesIcon, CheckIcon, ChevronDownIcon, Loader2Icon, MicIcon, MicOffIcon, PauseIcon, PlayIcon, SquareIcon, XIcon } from "lucide-react";
 import {
-	DEFAULT_LIVE_VOICE,
-	isLiveVoice,
-	sanitizeLiveTranscript,
-	upsertLiveTranscript,
-	type LiveAvailability,
-	type LiveFocus,
-	type LiveHandoff,
-	type LiveClientEvent,
-	type LivePhase,
-	type LiveTranscriptEntry,
-	type LiveVoiceId,
+	DEFAULT_LIVE_VOICE, isLiveVoice, LIVE_VOICES, sanitizeLiveTranscript, upsertLiveTranscript,
+	type LiveAvailability, type LiveClientEvent, type LivePhase, type LiveRequest, type LiveTranscriptEntry, type LiveVoiceId,
 } from "@/src/core";
 import { Hint } from "@/components/ui/hint";
 import { MenuShell } from "@/components/menu-shell";
@@ -22,47 +13,26 @@ import { useSettingsSaved } from "@/components/settings-signal";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { claimLiveMicrophone } from "@/components/dictation-state";
 
-const ICE_GATHER_TIMEOUT_MS = 2_000;
-const OUTPUT_ACTIVE_THRESHOLD = 0.015;
-const OUTPUT_HOLD_MS = 400;
+const ICE_GATHER_TIMEOUT_MS = 2_000, OUTPUT_ACTIVE_THRESHOLD = 0.015, OUTPUT_HOLD_MS = 400;
+const VOICE_KEY = "lh-live-voice-openai";
+export const LIVE_VOICE_NOT_CONNECTED = "Live Voice needs an OpenAI API key";
+const QUIET_END = "The call ended after ten quiet minutes.";
 
-export const LIVE_VOICE_NOT_CONNECTED = "Live voice needs OpenAI Codex";
-
-type LiveMode = LiveAvailability["mode"];
-const PROVIDERS = {
-	codex: {
-		label: "Codex Live Voice",
-		storageKey: "lh-live-voice",
-		notConnected: LIVE_VOICE_NOT_CONNECTED,
-	},
-	openai: {
-		label: "GPT Live 1.2 · OpenAI API",
-		storageKey: "lh-live-voice-openai",
-		notConnected: "Add an OpenAI API key with GPT Live 1.2 access in Settings → Providers.",
-	},
-	endpoint: {
-		label: "Custom Live Voice endpoint",
-		storageKey: "lh-live-voice-endpoint",
-		notConnected: "The configured Live Voice endpoint is unavailable.",
-	},
-};
+/** Anything on the page that plays or records audio says so with this event, so that an open
+ * call neither listens to it nor talks over it: `{ id, active }`, one id per source. */
+export const PAGE_AUDIO_EVENT = "lh:page-audio";
 
 export interface LiveVoiceController {
 	available: boolean;
-	mode: LiveMode | null;
-	voices: LiveAvailability["voices"];
 	phase: LivePhase;
 	active: boolean;
 	paused: boolean;
 	muted: boolean;
 	voice: LiveVoiceId;
-	handoff: {
-		pending?: LiveHandoff;
-		busy: boolean;
-		message?: string;
-		run(action: { focus: LiveFocus } | { cancel: string } | { send: string }): Promise<void>;
-	};
 	transcriptHistory: readonly LiveTranscriptEntry[];
+	/** What the voice asked the lesson for and the screen is not free for yet. */
+	waiting: LiveRequest | null;
+	cancelWaiting: () => Promise<void>;
 	error: string | null;
 	setVoice: (voice: LiveVoiceId) => void;
 	start: () => Promise<void>;
@@ -70,626 +40,283 @@ export interface LiveVoiceController {
 	togglePause: () => Promise<void>;
 	toggleMute: () => void;
 	clearError: () => void;
-	clearTranscript: () => void;
+	clearTranscript: () => Promise<void>;
 }
 
-function readStoredVoices(): Partial<Record<LiveMode, LiveVoiceId>> {
-	const saved: Partial<Record<LiveMode, LiveVoiceId>> = {};
-	if (typeof window === "undefined") return saved;
+function savedVoice(): LiveVoiceId {
 	try {
-		for (const mode of Object.keys(PROVIDERS) as LiveMode[]) {
-			const value = window.localStorage.getItem(PROVIDERS[mode].storageKey);
-			if (isLiveVoice(value)) saved[mode] = value;
-		}
-	} catch { /* preferences still work in memory */ }
-	return saved;
+		const saved = window.localStorage.getItem(VOICE_KEY);
+		if (isLiveVoice(saved)) return saved;
+	} catch { /* the default works without storage */ }
+	return DEFAULT_LIVE_VOICE;
 }
 
-function checkSelection(status: LiveAvailability | null, mode: LiveMode | null, voice: LiveVoiceId): asserts status is LiveAvailability {
-	if (!status) throw new Error("Could not confirm the Live Voice provider. Try again.");
-	const provider = PROVIDERS[status.mode];
-	if (status.available !== true) throw new Error(provider.notConnected);
-	if (status.mode !== mode || !status.voices.some((option) => option.value === voice)) {
-		throw new Error(`Live Voice settings changed. Review the voice for ${provider.label} and start again.`);
-	}
-}
-
-function waitForIceGathering(pc: RTCPeerConnection, timeoutMs: number = ICE_GATHER_TIMEOUT_MS): Promise<void> {
+function iceGathered(pc: RTCPeerConnection): Promise<void> {
 	if (pc.iceGatheringState === "complete") return Promise.resolve();
-	const { promise, resolve } = Promise.withResolvers<void>();
-	let done = false;
-	const finish = () => {
-		if (done) return;
-		done = true;
-		clearTimeout(timer);
-		pc.removeEventListener("icegatheringstatechange", onState);
-		resolve();
-	};
-	const onState = () => {
-		if (pc.iceGatheringState === "complete") finish();
-	};
-	const timer = setTimeout(finish, timeoutMs);
-	pc.addEventListener("icegatheringstatechange", onState);
-	return promise;
+	return new Promise((resolve) => {
+		const done = () => { clearTimeout(timer); pc.removeEventListener("icegatheringstatechange", check); resolve(); };
+		const check = () => { if (pc.iceGatheringState === "complete") done(); };
+		const timer = setTimeout(done, ICE_GATHER_TIMEOUT_MS);
+		pc.addEventListener("icegatheringstatechange", check);
+	});
 }
 
-async function acquireMicrophone(isCurrent: () => boolean): Promise<MediaStream> {
-	try {
-		return await navigator.mediaDevices.getUserMedia({
-			audio: {
-				echoCancellation: true,
-				noiseSuppression: true,
-				autoGainControl: true,
-			},
-		});
-	} catch (err) {
-		const name = err instanceof Error ? err.name : "";
-		if (isCurrent() && (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError")) {
-			return navigator.mediaDevices.getUserMedia({ audio: true });
-		}
-		throw err;
-	}
-}
-
-function formatLiveStartError(err: unknown): string {
-	const name = err instanceof Error ? err.name : "";
+function startError(error: unknown): string {
+	const name = error instanceof Error ? error.name : "";
 	if (name === "NotAllowedError" || name === "SecurityError") return "Microphone permission denied.";
 	if (name === "NotFoundError" || name === "DevicesNotFoundError") return "No microphone found.";
 	if (name === "NotReadableError" || name === "TrackStartError") return "Microphone is busy or unavailable.";
-	if (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError") return "Microphone settings unsupported.";
-	const msg = err instanceof Error ? err.message : "Could not start Live voice.";
-	if (/permission|notallowed/i.test(msg)) return "Microphone permission denied.";
-	if (/requested device not found/i.test(msg)) return "No microphone found.";
-	return msg;
+	return error instanceof Error && error.message ? error.message : "Could not start Live Voice.";
 }
-export function useLiveVoice({
-	chatId,
-	onBeforeStart,
-}: {
-	chatId: string;
-	onBeforeStart?: () => void;
-}): LiveVoiceController {
-	const [availability, setAvailability] = useState<LiveAvailability | null>(null);
-	// A settings change updates the next call, never the current call or its Resume.
-	const [call, setCall] = useState<LiveAvailability | null>(null);
-	const [preferences, setPreferences] = useState(readStoredVoices);
-	const selection = call ?? availability;
-	const mode = selection?.mode ?? null;
-	const voice = selection
-		? selection.voices.find((option) => option.value === preferences[selection.mode])?.value ?? selection.defaultVoice
-		: DEFAULT_LIVE_VOICE;
-	const [serverPhase, setServerPhase] = useState<LivePhase>("idle");
-	const [speaking, setSpeaking] = useState(false);
-	const [paused, setPaused] = useState(false);
-	const [muted, setMuted] = useState(false);
-	const [historyState, setHistoryState] = useState<{ chatId: string; entries: LiveTranscriptEntry[] }>(() => ({
-		chatId,
-		entries: [],
-	}));
-	const [error, setError] = useState<string | null>(null);
-	const pcRef = useRef<RTCPeerConnection | null>(null);
-	const streamRef = useRef<MediaStream | null>(null);
-	const audioRef = useRef<HTMLAudioElement | null>(null);
-	const audioCtxRef = useRef<AudioContext | null>(null);
-	const levelTimerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
-	const speakHoldRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	const eventSourceRef = useRef<EventSource | null>(null);
-	const liveIdRef = useRef<string | null>(null);
-	const pausedRef = useRef(false);
-	const mutedRef = useRef(false);
-	const transcriptGenRef = useRef(0);
-	const [handoffState, setHandoff] = useState<{ chatId: string; pending?: LiveHandoff; busy: boolean; message?: string }>({ chatId, busy: false });
-	const handingOff = useRef(false);
-	const handoffGen = useRef(0);
-	const pending = handoffState.chatId === chatId ? handoffState.pending : undefined;
+
+/** The browser's end of one call: microphone, peer connection, speaker and the level meter. */
+interface Line {
+	pc: RTCPeerConnection;
+	mic: MediaStream;
+	speaker: HTMLAudioElement;
+	meter?: AudioContext;
+	timers: Set<ReturnType<typeof setInterval>>;
+	events?: EventSource;
+	liveId?: string;
+}
+
+export function useLiveVoice({ chatId, onBeforeStart }: { chatId: string; onBeforeStart?: () => void }): LiveVoiceController {
 	const liveUrl = `/api/chats/${encodeURIComponent(chatId)}/live`;
-	const generationRef = useRef(0);
-	const startingRef = useRef(false);
+	const [available, setAvailable] = useState(false);
+	const [voice, setVoiceState] = useState<LiveVoiceId>(DEFAULT_LIVE_VOICE);
+	const [phase, setPhase] = useState<LivePhase>("idle");
+	const [speaking, setSpeaking] = useState(false);
+	const [quiet, setQuiet] = useState({ paused: false, muted: false, held: false });
+	const [record, setRecord] = useState<{ chatId: string; entries: LiveTranscriptEntry[]; waiting: LiveRequest | null }>({ chatId, entries: [], waiting: null });
+	const [error, setError] = useState<string | null>(null);
+
+	const line = useRef<Line | null>(null);
+	/** Goes up with every start and stop, so a late answer of an older one changes nothing. */
+	const attempt = useRef(0);
 	const releaseMicrophone = useRef<(() => void) | null>(null);
+	const quietRef = useRef(quiet);
+	const pageAudio = useRef(new Set<string>());
+	/** Pause and hold reach the server in the order they happened. */
+	const changes = useRef(Promise.resolve(true));
 
-	const availabilityGenRef = useRef(0);
-	const latestAvailability = useRef<LiveAvailability | null>(null);
+	const applyQuiet = useCallback((next: Partial<typeof quiet>) => {
+		const { paused, muted, held } = quietRef.current = { ...quietRef.current, ...next };
+		setQuiet(quietRef.current);
+		const { mic, speaker } = line.current ?? {};
+		for (const track of mic?.getAudioTracks() ?? []) track.enabled = !paused && !muted && !held;
+		if (speaker) speaker.muted = paused || held;
+		if (paused || held) setSpeaking(false);
+	}, []);
+	const tellServer = useCallback((change: { paused?: boolean; held?: boolean }) => {
+		const liveId = line.current?.liveId;
+		return changes.current = changes.current.then(async () => {
+			if (!liveId) return false;
+			const response = await fetch(liveUrl, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ liveId, ...change }) }).catch(() => null);
+			return response?.ok === true;
+		});
+	}, [liveUrl]);
 
-	useEffect(() => {
-		let cancelled = false;
-		const gen = ++transcriptGenRef.current;
-		const revision = ++handoffGen.current;
-		void (async () => {
-			try {
-				const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/live`, { cache: "no-store" });
-				if (!res.ok || cancelled || transcriptGenRef.current !== gen) return;
-				const data = (await res.json()) as { transcript?: unknown; pending?: LiveHandoff };
-				if (cancelled || transcriptGenRef.current !== gen) return;
-				if (revision === handoffGen.current) setHandoff({ chatId, pending: data.pending, busy: false });
-				const persisted = sanitizeLiveTranscript(data.transcript, { markFinal: true });
-				setHistoryState((prev) => {
-					if (prev.chatId === chatId && prev.entries.length > 0) {
-						let merged = persisted;
-						for (const item of prev.entries) {
-							merged = upsertLiveTranscript(merged, item);
-						}
-						return { chatId, entries: merged };
-					}
-					return { chatId, entries: persisted };
-				});
-			} catch { /* ignore transient hydration failure */ }
-		})();
-		return () => { cancelled = true; handoffGen.current++; handingOff.current = false; };
-	}, [chatId]);
-
-	const syncHandoff = useCallback(async () => {
-		if (handingOff.current) return;
-		const revision = ++handoffGen.current;
-		try {
-			const res = await fetch(`${liveUrl}?view=handoff`, { cache: "no-store" });
-			if (!res.ok) return;
-			const data = await res.json() as { pending?: LiveHandoff };
-			if (revision !== handoffGen.current) return;
-			setHandoff(previous => previous.chatId === chatId && previous.pending?.id === data.pending?.id
-				? previous : { chatId, busy: false, pending: data.pending });
-		} catch { /* A reconnect or the next turn will refresh the queue. */ }
-	}, [chatId, liveUrl]);
-	useServerEvent("record-changed", event => { if (event.chatId === chatId) void syncHandoff(); });
-	useServerEvent("turn-settled", event => { if (pending && event.chatId === chatId) void syncHandoff(); });
-	useServerResync(syncHandoff);
-
-	const updateAvailability = useCallback((next: LiveAvailability) => {
-		const previous = latestAvailability.current;
-		latestAvailability.current = next;
-		setAvailability(next);
-		if (previous && previous.mode !== next.mode) {
-			setError(null);
-		} else if (previous && !previous.available && next.available) {
-			setError((message) => message === PROVIDERS[previous.mode].notConnected ? null : message);
-		}
+	useEffect(() => { setVoiceState(savedVoice()); }, []);
+	const setVoice = useCallback((next: LiveVoiceId) => {
+		setVoiceState(next);
+		try { window.localStorage.setItem(VOICE_KEY, next); } catch { /* kept for this page */ }
 	}, []);
 
 	const refreshAvailability = useCallback(async () => {
-		const gen = ++availabilityGenRef.current;
-		try {
-			const res = await fetch("/api/live/status", { cache: "no-store" });
-			if (!res.ok) return null;
-			const data = (await res.json()) as LiveAvailability;
-			if (gen !== availabilityGenRef.current || !Object.hasOwn(PROVIDERS, data.mode)
-				|| !data.voices.some((option) => option.value === data.defaultVoice)) return null;
-			updateAvailability(data);
-			return data;
-		} catch { return null; }
-	}, [updateAvailability]);
-
-	useEffect(() => {
-		void refreshAvailability();
-		return () => { availabilityGenRef.current++; };
-	}, [refreshAvailability]);
-
-	useServerEvent("subscriptions-changed", refreshAvailability);
+		const response = await fetch("/api/live/status", { cache: "no-store" }).catch(() => null);
+		if (response?.ok) setAvailable((await response.json() as LiveAvailability).available);
+	}, []);
+	useEffect(() => { void refreshAvailability(); }, [refreshAvailability]);
 	useServerResync(refreshAvailability);
-	useSettingsSaved((section) => {
-		if (section === "agent" || section === "keys") void refreshAvailability();
-	});
+	useSettingsSaved((section) => { if (section === "agent" || section === "keys") void refreshAvailability(); });
 
-	const setVoice = useCallback((next: LiveVoiceId) => {
-		if (call || !availability?.voices.some((option) => option.value === next)) return;
-		const { mode } = availability;
-		setPreferences((previous) => ({ ...previous, [mode]: next }));
-		try {
-			window.localStorage.setItem(PROVIDERS[mode].storageKey, next);
-		} catch { /* preferences still work in memory */ }
-	}, [availability, call]);
+	const refreshRecord = useCallback(async () => {
+		const response = await fetch(liveUrl, { cache: "no-store" }).catch(() => null);
+		if (!response?.ok) return;
+		const saved = await response.json() as { transcript?: unknown; waiting?: LiveRequest | null };
+		setRecord((old) => {
+			// During a call the event stream is ahead of what is saved.
+			const live = old.chatId === chatId && line.current ? old.entries : [];
+			return { chatId, waiting: saved.waiting ?? null, entries: live.reduce((all, entry) => upsertLiveTranscript(all, entry), sanitizeLiveTranscript(saved.transcript, { markFinal: !line.current })) };
+		});
+	}, [chatId, liveUrl]);
+	useEffect(() => { void refreshRecord(); }, [refreshRecord]);
+	useServerEvent("record-changed", (event) => { if (event.chatId === chatId) void refreshRecord(); });
+	useServerEvent("turn-settled", (event) => { if (event.chatId === chatId) void refreshRecord(); });
+	useServerResync(refreshRecord);
 
-	const teardownLocal = useCallback(() => {
-		clearInterval(levelTimerRef.current);
-		levelTimerRef.current = undefined;
-		clearTimeout(speakHoldRef.current);
-		speakHoldRef.current = undefined;
+	const hangUp = useCallback((keepMicrophone = false) => {
+		attempt.current++;
+		const old = line.current;
+		line.current = null;
+		setPhase("idle");
 		setSpeaking(false);
+		quietRef.current = { paused: false, muted: false, held: false };
+		setQuiet(quietRef.current);
+		if (!keepMicrophone) { releaseMicrophone.current?.(); releaseMicrophone.current = null; }
+		if (!old) return Promise.resolve();
+		for (const timer of old.timers) clearInterval(timer);
+		old.events?.close();
+		old.pc.ontrack = old.pc.onconnectionstatechange = null;
+		old.pc.close();
+		for (const track of old.mic.getTracks()) track.stop();
+		old.speaker.pause();
+		old.speaker.srcObject = null;
+		void old.meter?.close().catch(() => {});
+		return old.liveId ? fetch(`${liveUrl}?liveId=${encodeURIComponent(old.liveId)}`, { method: "DELETE", keepalive: true }).then(() => {}, () => {}) : Promise.resolve();
+	}, [liveUrl]);
+	const stop = useCallback(() => hangUp(), [hangUp]);
 
-		const es = eventSourceRef.current;
-		eventSourceRef.current = null;
-		es?.close();
-
-		const pc = pcRef.current;
-		pcRef.current = null;
-		if (pc) {
-			pc.ontrack = null;
-			pc.onconnectionstatechange = null;
-			try { pc.close(); } catch { /* ignore */ }
-		}
-
-		const mic = streamRef.current;
-		streamRef.current = null;
-		if (mic) {
-			for (const track of mic.getTracks()) {
-				try { track.stop(); } catch { /* ignore */ }
-			}
-		}
-
-		const audio = audioRef.current;
-		audioRef.current = null;
-		if (audio) {
-			try { audio.pause(); audio.srcObject = null; } catch { /* ignore */ }
-		}
-
-		const ctx = audioCtxRef.current;
-		audioCtxRef.current = null;
-		if (ctx) {
-			void ctx.close().catch(() => {});
-		}
-	}, []);
-
-	const disconnect = useCallback(async (reconnect?: () => Promise<void>) => {
-		const gen = ++generationRef.current;
-		startingRef.current = !!reconnect;
-		pausedRef.current = false;
-		mutedRef.current = false;
-		const activeId = liveIdRef.current;
-		liveIdRef.current = null;
-		teardownLocal();
-		// A failed Resume replaces the connection, not the call. Keep the
-		// microphone reserved across the remote close, until End or failure.
-		if (!reconnect) {
-			setCall(null);
-			releaseMicrophone.current?.();
-			releaseMicrophone.current = null;
-		}
-		setServerPhase(reconnect ? "connecting" : "idle");
-		setPaused(false);
-		setMuted(false);
-		if (activeId) {
-			try {
-				await fetch(`/api/chats/${encodeURIComponent(chatId)}/live?liveId=${encodeURIComponent(activeId)}`, {
-					method: "DELETE",
-					keepalive: true,
-				});
-			} catch { /* best-effort remote close */ }
-		}
-		if (reconnect && gen === generationRef.current) await reconnect();
-	}, [chatId, teardownLocal]);
-	const stop = useCallback(() => disconnect(), [disconnect]);
-
-	const runHandoff = useCallback<LiveVoiceController["handoff"]["run"]>(async action => {
-		if (handingOff.current || startingRef.current) return;
-		handingOff.current = true;
-		const revision = ++handoffGen.current;
-		setHandoff(old => ({ chatId, pending: old.chatId === chatId ? old.pending : undefined, busy: true }));
-		try {
-			if ("focus" in action && liveIdRef.current) await stop();
-			if (revision !== handoffGen.current) return;
-			const response = await fetch(liveUrl, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(action) });
-			const result = await response.json() as { status?: string; pending?: LiveHandoff; error?: string };
-			if (revision !== handoffGen.current) return;
-			if (!response.ok) throw new Error(result.error ?? "Could not send to chat.");
-			setHandoff({ chatId, pending: result.pending, busy: false,
-				message: result.error ?? (result.status === "sent" ? "Sent to the main tutor." : undefined) });
-		} catch (err) {
-			if (revision === handoffGen.current) setHandoff(old => ({ ...old, busy: false,
-				message: err instanceof Error ? err.message : "Check the lesson before trying again." }));
-		} finally {
-			if (revision === handoffGen.current) {
-				handingOff.current = false;
-				void syncHandoff();
-			}
-		}
-	}, [chatId, liveUrl, stop, syncHandoff]);
-
-	// Clean up on chat change, unmount, or page unload.
 	useEffect(() => {
-		const onUnload = () => {
-			const activeId = liveIdRef.current;
-			if (!activeId) return;
-			void fetch(`/api/chats/${encodeURIComponent(chatId)}/live?liveId=${encodeURIComponent(activeId)}`, {
-				method: "DELETE",
-				keepalive: true,
-			});
-		};
-		window.addEventListener("beforeunload", onUnload);
-		return () => {
-			window.removeEventListener("beforeunload", onUnload);
-			void stop();
-		};
-	}, [chatId, stop]);
-
-	const monitorRemoteAudio = useCallback((remoteStream: MediaStream) => {
-		try {
-			const ctx = new AudioContext();
-			audioCtxRef.current = ctx;
-			const source = ctx.createMediaStreamSource(remoteStream);
-			const analyser = ctx.createAnalyser();
-			analyser.fftSize = 256;
-			source.connect(analyser);
-			const buffer = new Float32Array(analyser.fftSize);
-			levelTimerRef.current = setInterval(() => {
-				analyser.getFloatTimeDomainData(buffer);
-				let sum = 0;
-				for (let i = 0; i < buffer.length; i++) sum += buffer[i]! * buffer[i]!;
-				const rms = Math.sqrt(sum / buffer.length);
-				if (!pausedRef.current && rms > OUTPUT_ACTIVE_THRESHOLD) {
-					setSpeaking(true);
-					clearTimeout(speakHoldRef.current);
-					speakHoldRef.current = setTimeout(() => setSpeaking(false), OUTPUT_HOLD_MS);
-				}
-			}, 100);
-		} catch { /* audio metering is optional */ }
-	}, []);
+		const leave = () => { void hangUp(); };
+		window.addEventListener("beforeunload", leave);
+		return () => { window.removeEventListener("beforeunload", leave); leave(); };
+	}, [hangUp]);
 
 	const connect = useCallback(async () => {
-		startingRef.current = true;
-		const gen = ++generationRef.current;
-		pausedRef.current = false;
-		mutedRef.current = false;
+		const mine = ++attempt.current;
+		const over = () => attempt.current !== mine;
 		setError(null);
-		setHistoryState((prev) => (prev.chatId === chatId ? prev : { chatId, entries: [] }));
-		setPaused(false);
-		setMuted(false);
-		setServerPhase("connecting");
+		setPhase("connecting");
 		try {
-			const status = await refreshAvailability();
-			if (generationRef.current !== gen) return;
-			checkSelection(status, mode, voice);
-
-			const micStream = await acquireMicrophone(() => generationRef.current === gen);
-			if (generationRef.current !== gen) {
-				for (const track of micStream.getTracks()) track.stop();
-				return;
-			}
-			streamRef.current = micStream;
-
-			const pc = new RTCPeerConnection();
-			pcRef.current = pc;
-			for (const track of micStream.getAudioTracks()) {
-				pc.addTrack(track, micStream);
-			}
+			const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+			if (over()) { for (const track of mic.getTracks()) track.stop(); return; }
+			const pc = new RTCPeerConnection(), speaker = new Audio();
+			speaker.autoplay = true;
+			const current: Line = line.current = { pc, mic, speaker, timers: new Set() };
+			for (const track of mic.getAudioTracks()) pc.addTrack(track, mic);
 			pc.createDataChannel("oai-events");
-
-			const audio = new Audio();
-			audio.autoplay = true;
-			audioRef.current = audio;
-
 			pc.ontrack = (event) => {
-				if (generationRef.current !== gen) return;
-				const remoteStream = event.streams[0] ?? new MediaStream([event.track]);
-				audio.srcObject = remoteStream;
-				audio.muted = pausedRef.current;
-				if (!pausedRef.current) {
-					void audio.play().catch(() => {});
-				}
-				monitorRemoteAudio(remoteStream);
+				const remote = event.streams[0] ?? new MediaStream([event.track]);
+				speaker.srcObject = remote;
+				void speaker.play().catch(() => {});
+				watchLevel(current, remote, () => {
+					if (over() || speaker.muted) return;
+					setSpeaking(true);
+				}, () => { if (!over()) setSpeaking(false); });
 			};
 			pc.onconnectionstatechange = () => {
-				if (generationRef.current !== gen) return;
-				if (pc.connectionState === "failed") {
-					setError("Live voice connection dropped.");
-					void stop();
+				if (over() || pc.connectionState !== "failed") return;
+				setError("The Live Voice connection dropped.");
+				void hangUp();
+			};
+			await pc.setLocalDescription(await pc.createOffer());
+			await iceGathered(pc);
+			if (over()) return;
+			const response = await fetch(liveUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sdpOffer: pc.localDescription?.sdp, voice: savedVoice() }) });
+			const started = await response.json().catch(() => ({})) as { liveId?: string; sdpAnswer?: string; error?: string };
+			if (!response.ok || !started.liveId || !started.sdpAnswer) throw new Error(started.error || `Live Voice failed (${response.status}).`);
+			current.liveId = started.liveId;
+			// Ended while it was starting: the server's half still has to go.
+			if (over()) { void fetch(`${liveUrl}?liveId=${encodeURIComponent(started.liveId)}`, { method: "DELETE", keepalive: true }).catch(() => {}); return; }
+			await pc.setRemoteDescription({ type: "answer", sdp: started.sdpAnswer });
+			if (over()) return;
+			const events = current.events = new EventSource(`${liveUrl}?liveId=${encodeURIComponent(started.liveId)}`);
+			events.onmessage = ({ data }) => {
+				if (over()) return;
+				const event = JSON.parse(data) as LiveClientEvent;
+				if (event.type === "phase") setPhase(event.phase);
+				else if (event.type === "transcript") setRecord((old) => ({ ...old, chatId, entries: upsertLiveTranscript(old.chatId === chatId ? old.entries : [], event.entry) }));
+				else if (event.type === "error") setError(event.message);
+				else {
+					if (event.quiet) setError(QUIET_END);
+					void hangUp();
 				}
 			};
-
-			const offer = await pc.createOffer();
-			await pc.setLocalDescription(offer);
-			await waitForIceGathering(pc);
-			if (generationRef.current !== gen) return;
-
-			// Permission and ICE can take time. Also bind the offer to the mode
-			// the user saw so a later server-side switch cannot change billing.
-			if (latestAvailability.current !== status) checkSelection(latestAvailability.current, mode, voice);
-			const sdpOffer = pc.localDescription?.sdp ?? offer.sdp ?? "";
-			const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/live`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ sdpOffer, voice, mode }),
-			});
-
-			if (!res.ok) {
-				const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
-				if (generationRef.current !== gen) return;
-				if (res.status === 409) {
-					// The server may have changed providers after the last local check.
-					const current = await refreshAvailability();
-					if (generationRef.current !== gen) return;
-					checkSelection(current, mode, voice);
-				}
-				if (body.code === "not_connected") {
-					const current = latestAvailability.current;
-					checkSelection(current, mode, voice);
-					updateAvailability({ ...current, available: false, reason: "not_connected" });
-					setError(PROVIDERS[current.mode].notConnected);
-				} else {
-					setError(body.error || `Live voice failed (${res.status}).`);
-				}
-				void stop();
-				return;
-			}
-
-			const { liveId, sdpAnswer } = (await res.json()) as { liveId: string; sdpAnswer: string };
-			if (generationRef.current !== gen) {
-				void fetch(`/api/chats/${encodeURIComponent(chatId)}/live?liveId=${encodeURIComponent(liveId)}`, { method: "DELETE", keepalive: true });
-				return;
-			}
-			liveIdRef.current = liveId;
-
-			await pc.setRemoteDescription({ type: "answer", sdp: sdpAnswer });
-			if (generationRef.current !== gen) return;
-
-			const es = new EventSource(`/api/chats/${encodeURIComponent(chatId)}/live?liveId=${encodeURIComponent(liveId)}`);
-			eventSourceRef.current = es;
-			es.onmessage = (msg) => {
-				if (generationRef.current !== gen) return;
-				try {
-					const event = JSON.parse(msg.data) as LiveClientEvent;
-					if (event.type === "phase") {
-						setServerPhase(event.phase);
-					} else if (event.type === "transcript") {
-						setHistoryState((prev) => ({
-							chatId,
-							entries: upsertLiveTranscript(prev.chatId === chatId ? prev.entries : [], event.entry),
-						}));
-					} else if (event.type === "handoff") {
-						void runHandoff({ focus: event.focus });
-					} else if (event.type === "error") {
-						setError(event.message);
-					} else if (event.type === "ended") {
-						if (event.error) setError(event.error);
-						liveIdRef.current = null;
-						void stop();
-					}
-				} catch { /* ignore malformed frame */ }
-			};
-			es.onerror = () => {
-				if (generationRef.current !== gen) return;
-				if (es.readyState === EventSource.CLOSED) {
-					void stop();
-				}
-			};
-			setServerPhase("listening");
-			startingRef.current = false;
-		} catch (err) {
-			if (generationRef.current !== gen) return;
-			setError(formatLiveStartError(err));
-			void stop();
+			events.onerror = () => { if (!over() && events.readyState === EventSource.CLOSED) void hangUp(); };
+			setPhase("listening");
+			// A clip can already be playing when the call comes up.
+			if (pageAudio.current.size) { applyQuiet({ held: true }); void tellServer({ held: true }); }
+		} catch (cause) {
+			if (over()) return;
+			setError(startError(cause));
+			void hangUp();
 		}
-	}, [chatId, mode, monitorRemoteAudio, refreshAvailability, runHandoff, stop, updateAvailability, voice]);
+	}, [applyQuiet, chatId, hangUp, liveUrl, tellServer]);
 
 	const start = useCallback(async () => {
-		if (releaseMicrophone.current || handingOff.current) return;
-		if (typeof window === "undefined" || typeof RTCPeerConnection === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-			setError("Live voice requires browser microphone and WebRTC support.");
+		if (releaseMicrophone.current) return;
+		if (typeof RTCPeerConnection === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+			setError("Live Voice needs a browser with microphone and WebRTC support.");
 			return;
 		}
 		onBeforeStart?.();
 		releaseMicrophone.current = claimLiveMicrophone();
-		if (releaseMicrophone.current) {
-			setCall(availability);
-			await connect();
-		}
-	}, [availability, connect, onBeforeStart]);
+		if (releaseMicrophone.current) await connect();
+	}, [connect, onBeforeStart]);
 
 	const togglePause = useCallback(async () => {
-		if (startingRef.current) return;
-		const nextPaused = !pausedRef.current;
-		const activeId = liveIdRef.current;
-		if (nextPaused) {
-			if (!activeId) return;
-			pausedRef.current = true;
-			setPaused(true);
-			setSpeaking(false);
-			setServerPhase("paused");
-			for (const track of streamRef.current?.getAudioTracks() ?? []) {
-				track.enabled = false;
-			}
-			if (audioRef.current) {
-				audioRef.current.muted = true;
-				try { audioRef.current.pause(); } catch { /* ignore */ }
-			}
-			try {
-				await fetch(`/api/chats/${encodeURIComponent(chatId)}/live`, {
-					method: "PATCH",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ liveId: activeId, paused: true }),
-				});
-			} catch { /* best-effort remote pause; local mic/audio stay paused */ }
-			return;
+		if (!line.current?.liveId) return;
+		const paused = !quietRef.current.paused;
+		applyQuiet({ paused });
+		const mine = attempt.current;
+		// The call may be gone after a long pause; then Resume starts a new one, which goes on from the transcript.
+		if (!await tellServer({ paused }) && !paused && attempt.current === mine) {
+			void hangUp(true);
+			await connect();
 		}
+	}, [applyQuiet, connect, hangUp, tellServer]);
+	const toggleMute = useCallback(() => applyQuiet({ muted: !quietRef.current.muted }), [applyQuiet]);
 
-		const gen = generationRef.current;
-		const pc = pcRef.current;
-		const canResumeLive = Boolean(activeId && pc && pc.connectionState !== "failed" && pc.connectionState !== "closed");
-		if (canResumeLive && activeId) {
-			try {
-				const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/live`, {
-					method: "PATCH",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ liveId: activeId, paused: false }),
-				});
-				if (generationRef.current !== gen) return;
-				if (res.ok) {
-					pausedRef.current = false;
-					setPaused(false);
-					for (const track of streamRef.current?.getAudioTracks() ?? []) {
-						track.enabled = !mutedRef.current;
-					}
-					if (audioRef.current) {
-						audioRef.current.muted = false;
-						void audioRef.current.play().catch(() => {});
-					}
-					setServerPhase("listening");
-					return;
-				}
-			} catch { /* fall through to reconnect */ }
-		}
+	useEffect(() => {
+		const sources = pageAudio.current;
+		const onPageAudio = (event: Event) => {
+			const { id, active } = (event as CustomEvent<{ id?: unknown; active?: unknown }>).detail ?? {};
+			if (typeof id !== "string") return;
+			if (active) sources.add(id); else sources.delete(id);
+			const held = sources.size > 0;
+			if (!line.current?.liveId || held === quietRef.current.held) return;
+			applyQuiet({ held });
+			void tellServer({ held });
+		};
+		window.addEventListener(PAGE_AUDIO_EVENT, onPageAudio);
+		return () => { window.removeEventListener(PAGE_AUDIO_EVENT, onPageAudio); };
+	}, [applyQuiet, tellServer]);
 
-		if (generationRef.current === gen) await disconnect(connect);
-	}, [chatId, connect, disconnect]);
-
-	const toggleMute = useCallback(() => {
-		const stream = streamRef.current;
-		if (!stream) return;
-		setMuted((prev) => {
-			const next = !prev;
-			mutedRef.current = next;
-			for (const track of stream.getAudioTracks()) {
-				track.enabled = !next && !pausedRef.current;
-			}
-			return next;
-		});
-	}, []);
-
-	const clearError = useCallback(() => setError(null), []);
+	const cancelWaiting = useCallback(async () => {
+		const id = record.waiting?.id;
+		if (id) await fetch(liveUrl, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cancel: id }) }).catch(() => {});
+		await refreshRecord();
+	}, [liveUrl, record.waiting?.id, refreshRecord]);
 	const clearTranscript = useCallback(async () => {
-		if (handingOff.current || liveIdRef.current || startingRef.current) return;
-		const gen = ++transcriptGenRef.current;
-		try {
-			const res = await fetch(`${liveUrl}?clearTranscript=1`, { method: "DELETE" });
-			if (!res.ok) throw new Error();
-			if (gen === transcriptGenRef.current && !liveIdRef.current) {
-				setHistoryState({ chatId, entries: [] });
-				setHandoff({ chatId, busy: false });
-			}
-		} catch { if (gen === transcriptGenRef.current) setError("Could not clear the transcript."); }
-	}, [chatId, liveUrl]);
+		const response = await fetch(`${liveUrl}?clearTranscript=1`, { method: "DELETE" }).catch(() => null);
+		if (!response?.ok) setError("Could not clear the transcript.");
+		await refreshRecord();
+	}, [liveUrl, refreshRecord]);
 
-	const transcriptHistory = historyState.chatId === chatId ? historyState.entries : [];
-
-	const active = serverPhase !== "idle";
-	const effectivePhase: LivePhase = !active
-		? "idle"
-		: serverPhase === "connecting"
-			? "connecting"
-			: paused || serverPhase === "paused"
-				? "paused"
-				: muted
-					? "muted"
-					: serverPhase === "working"
-						? "working"
-						: speaking
-							? "speaking"
-							: serverPhase;
-
+	const active = phase !== "idle";
+	const shown: LivePhase = !active || phase === "connecting" ? phase
+		: quiet.paused ? "paused" : quiet.held ? "held" : quiet.muted ? "muted" : speaking ? "speaking" : phase;
+	const mine = record.chatId === chatId;
 	return {
-		available: selection?.available === true,
-		mode,
-		voices: selection?.voices ?? [],
-		phase: effectivePhase,
-		active,
-		paused,
-		muted,
-		voice,
-		handoff: { pending, busy: handoffState.chatId === chatId && handoffState.busy,
-			message: handoffState.chatId === chatId ? handoffState.message : undefined, run: runHandoff },
-		transcriptHistory,
-		error,
-		setVoice,
-		start,
-		stop,
-		togglePause,
-		toggleMute,
-		clearError,
-		clearTranscript,
+		available, phase: shown, active, paused: quiet.paused, muted: quiet.muted, voice, error,
+		transcriptHistory: mine ? record.entries : [], waiting: mine ? record.waiting : null,
+		cancelWaiting, setVoice, start, stop, togglePause, toggleMute, clearError: useCallback(() => setError(null), []), clearTranscript,
 	};
+}
+
+/** Tells speech from silence in what the voice sends. Optional: without it the call still works. */
+function watchLevel(line: Line, remote: MediaStream, onSpeech: () => void, onSilence: () => void) {
+	try {
+		const meter = line.meter = new AudioContext(), analyser = meter.createAnalyser();
+		analyser.fftSize = 256;
+		meter.createMediaStreamSource(remote).connect(analyser);
+		const samples = new Float32Array(analyser.fftSize);
+		let last = 0;
+		line.timers.add(setInterval(() => {
+			analyser.getFloatTimeDomainData(samples);
+			const level = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
+			if (level > OUTPUT_ACTIVE_THRESHOLD) { last = Date.now(); onSpeech(); }
+			else if (last && Date.now() - last > OUTPUT_HOLD_MS) { last = 0; onSilence(); }
+		}, 100));
+	} catch { /* no meter */ }
 }
 
 function phaseLabel(phase: LivePhase): string {
 	switch (phase) {
 		case "connecting": return "Connecting…";
 		case "paused": return "Paused";
+		case "held": return "On hold";
 		case "working": return "Thinking…";
 		case "speaking": return "Speaking";
 		case "muted": return "Muted";
@@ -704,16 +331,12 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 	const { open: openSettings } = useSettingsDialog();
 	const [menuOpen, setMenuOpen] = useState(false);
 	const pickerRef = useRef<HTMLButtonElement>(null);
-	const provider = live.mode && PROVIDERS[live.mode];
-	const needsConnection = live.mode !== "endpoint" && error === provider?.notConnected;
-	const voiceLabel = live.voices.find((v) => v.value === voice)?.label ?? voice;
-	const description = provider ? `${voiceLabel} · ${provider.label}` : "Checking Live Voice provider";
+	const voiceLabel = LIVE_VOICES.find((option) => option.value === voice)!.label;
 	const hasHistory = transcriptHistory.length > 0;
 
 	if (!active) {
 		const action = hasHistory ? "Resume live voice" : "Start live voice";
-		const hint = error ?? (!live.available && provider ? provider.notConnected : hasHistory ? `${action} — continues transcript` : action);
-		const idleHint = `${hint} · ${description}`;
+		const idleHint = `${error ?? (live.available ? hasHistory ? `${action} — goes on from the transcript` : action : LIVE_VOICE_NOT_CONNECTED)} · ${voiceLabel}`;
 		return (
 			<div
 				className={`flex min-w-0 items-center ${error ? "max-w-[65%]" : "max-w-full shrink-0"}`}
@@ -724,14 +347,14 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 						type="button"
 						disabled={disabled}
 						onClick={() => {
-							if (needsConnection) {
+							if (!live.available) {
 								clearError();
 								openSettings("keys");
 							} else {
 								void start();
 							}
 						}}
-						aria-label={error ? `Live voice unavailable: ${error}` : live.mode === "openai" ? `${action} (${provider?.label})` : action}
+						aria-label={error ? `Live voice: ${error}` : action}
 						data-testid="live-voice-toggle"
 						className="flex h-7 min-w-0 items-center justify-center gap-1.5 rounded-l-md border border-border/50 bg-card/50 px-2.5 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground disabled:opacity-50"
 					>
@@ -739,12 +362,12 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 						<span className="max-w-[9rem] truncate whitespace-nowrap @max-[9rem]/voice:hidden">{error ?? (hasHistory ? "Resume" : "Live")}</span>
 					</button>
 				</Hint>
-				<Hint label={`Voice: ${description}`} side="top">
+				<Hint label={`Voice: ${voiceLabel}`} side="top">
 					<button
 						type="button"
 						ref={pickerRef}
-						disabled={disabled || !provider}
-						aria-label={`Choose live voice (${description})`}
+						disabled={disabled}
+						aria-label={`Choose live voice (${voiceLabel})`}
 						aria-expanded={menuOpen}
 						data-testid="live-voice-picker"
 						onClick={() => setMenuOpen((o) => !o)}
@@ -768,9 +391,9 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 						menuClass="w-max min-w-36 rounded-xl border bg-card p-1 text-xs shadow-xl"
 					>
 						<div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-							{provider?.label}
+							Voice
 						</div>
-						{live.voices.map((option) => (
+						{LIVE_VOICES.map((option) => (
 							<button
 								key={option.value}
 								type="button"
@@ -798,14 +421,14 @@ export function LiveVoiceBar({ live, disabled = false }: { live: LiveVoiceContro
 		>
 			<div
 				className="flex min-w-0 flex-1 items-center gap-1.5"
-				title={`${phaseLabel(phase)} · ${description}`}
+				title={phase === "held" ? "On hold while the page plays or records audio" : `${phaseLabel(phase)} · ${voiceLabel}`}
 			>
 				<span
 					aria-hidden
 					className={`size-1.5 shrink-0 rounded-full ${
 						phase === "connecting" || phase === "working"
 							? "animate-pulse bg-amber-500"
-							: phase === "paused"
+							: phase === "paused" || phase === "held"
 								? "bg-amber-500/80"
 								: phase === "speaking"
 									? "animate-pulse bg-emerald-500"

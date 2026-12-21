@@ -199,7 +199,7 @@ function listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMe
 						console.error(`[chat ${id}] expected updatedAt to be a string — skipping summary`);
 						return null;
 					}
-					const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, liveTranscript: _liveTranscript, liveHandoff: _liveHandoff, antigravityResume: _antigravityResume, ...summary } = record;
+					const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, liveTranscript: _liveTranscript, liveRequest: _liveRequest, liveSeen: _liveSeen, antigravityResume: _antigravityResume, ...summary } = record;
 					const projected = projectMessages?.(record) ?? messages;
 					return {
 						// turns and extractions stay out of the list payload (list =
@@ -256,13 +256,17 @@ function saveMessages(id: string, messages: LhMessage[], options?: ChatWriteOpti
 	if (hasSideResume && (messages.length < record.messages.length || JSON.stringify(messages.slice(0, record.messages.length)) !== JSON.stringify(record.messages) || messages.slice(record.messages.length).some(m => m.role === "custom" && m.customType === "compaction"))) {
 		for (const thread of record.sideChats ?? []) delete thread.antigravityResume;
 	}
-	if (options?.consumeLiveHandoff) {
-		if (record.liveHandoff?.id !== options.consumeLiveHandoff) throw new Error("Voice handoff changed before admission.");
-		delete record.liveHandoff;
+	if (options?.tookVoice) {
+		const { seen, request } = options.tookVoice;
+		if (request) {
+			if (record.liveRequest?.id !== request) throw new Error("The voice request changed before admission.");
+			delete record.liveRequest;
+		}
+		record.liveSeen = seen;
 	}
 	record.messages = messages;
 	record.updatedAt = new Date().toISOString();
-	writeChat(record, options?.nativeSettlement === true || !!options?.consumeLiveHandoff);
+	writeChat(record, options?.nativeSettlement === true || !!options?.tookVoice?.request);
 }
 
 /** Persist only a verified native reference, never a transcript or prompt.
@@ -413,17 +417,18 @@ function updateLiveTranscript(
 	if (capped.length > 0) record.liveTranscript = capped;
 	else {
 		delete record.liveTranscript;
-		delete record.liveHandoff;
+		delete record.liveRequest;
+		delete record.liveSeen;
 	}
 	writeChat(record);
 	return capped;
 }
 
-function setLiveHandoff(id: string, expected: string | undefined, next: ChatRecord["liveHandoff"]) {
+function setLiveRequest(id: string, expected: string | undefined, next: ChatRecord["liveRequest"]) {
 	const record = getStoredChat(id);
-	if (!record || record.liveHandoff?.id !== expected) return false;
-	if (next) record.liveHandoff = next;
-	else delete record.liveHandoff;
+	if (!record || record.liveRequest?.id !== expected) return false;
+	if (next) record.liveRequest = next;
+	else delete record.liveRequest;
 	writeChat(record, true);
 	return true;
 }
@@ -463,5 +468,5 @@ export const chatStore: ChatStore = {
 	getSideAntigravityResume,
 	saveSideAntigravityResume,
 	updateLiveTranscript,
-	setLiveHandoff,
+	setLiveRequest,
 };

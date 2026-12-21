@@ -32,12 +32,10 @@ const TURN_CONTEXT_MAX_CHARS = 4000;
 export interface TurnContextInput {
 	chatId: string;
 	agent: PluginAgentKind;
-	/** `message`: the learner sent a message (typed, or spoken when `live` is set). `answer`: the learner answered a question. */
+	/** `message`: the learner sent a message. `answer`: the learner answered a question. */
 	kind: "message" | "answer";
-	/** The learner's message as typed or as the live call wrote it down; empty for an answer. */
+	/** The learner's message as typed; empty for an answer. */
 	text: string;
-	/** Present, and true, only when the input was spoken in Live Voice (a delegated spoken turn). Absent for typed turns. */
-	live?: true;
 	/** Only for an answer: what the learner answered, as the app received it, without image
 	 *  bytes. A core question gives its graded answer (`questionText`, `answers`, `correct`,
 	 *  `dontKnow`, `text`); a plugin question gives its own answer value. */

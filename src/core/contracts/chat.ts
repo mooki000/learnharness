@@ -11,8 +11,7 @@ import type { Phase3 } from "../phases.ts";
 import type { PlanNodeStatus, PlanTree } from "./plan.ts";
 import type { EmissionStats } from "./graph.ts";
 import type { CodexSpeed } from "../codex-speed.ts";
-import type { LiveTranscriptEntry } from "./live.ts";
-import type { LiveHandoff } from "../live-handoff.ts";
+import type { LiveRequest, LiveSeen, LiveTranscriptEntry } from "./live.ts";
 
 // ─── Chat records (the session store's on-disk format) ───────────────────────
 
@@ -52,8 +51,10 @@ export interface ChatRecord {
 	sideChats?: SideChatThread[];
 	/** Durable Live Voice spoken transcript, appended across voice reconnects. */
 	liveTranscript?: LiveTranscriptEntry[];
-	/** One learner-requested practice transition, consumed with the next eligible input. */
-	liveHandoff?: LiveHandoff;
+	/** What the voice asked the lesson to put on screen; taken by the next turn that can. */
+	liveRequest?: LiveRequest;
+	/** The newest voice turns the tutor has been told about. */
+	liveSeen?: LiveSeen;
 	/** Schema version. Absence denotes version 1; writes stamp the current
 	 * supported version. Reads refuse records stamped newer than this build
 	 * so a downgraded app cannot rewrite an unsupported record. */

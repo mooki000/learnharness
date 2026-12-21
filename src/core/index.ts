@@ -16,7 +16,7 @@
  */
 
 export * from "./contracts.ts";
-export * from "./live-handoff.ts";
+export * from "./live-note.ts";
 export { embedLearnerImage } from "./learner-image-svg.ts";
 export * from "./ports.ts";
 export * from "./chains.ts";
@@ -69,8 +69,8 @@ export type { ChatGPTStatus, ChatGPTControlBridge } from "./contracts/chatgpt.ts
 export { codexSpeedsFor, isCodexSpeed } from "./codex-speed.ts";
 export { NATIVE_SUBSCRIPTIONS } from "./contracts/subscriptions.ts";
 export type { NativeSubscriptionProviderId, NativeSubscriptionLogicalId, NativeSubscriptionStatus, NativeSubscriptionSnapshot, NativeSubscriptionScope, NativeSubscriptionControlBridge, SubscriptionInteraction, SubscriptionPrompt } from "./contracts/subscriptions.ts";
-export { LIVE_MODEL, LIVE_VOICES, DEFAULT_LIVE_VOICE, MAX_LIVE_TRANSCRIPT_ENTRIES, isLiveVoice, sanitizeLiveTranscript, upsertLiveTranscript } from "./contracts/live.ts";
-export type { LiveVoiceId, LivePhase, LiveTranscriptEntry, LiveAvailability, LiveClientEvent } from "./contracts/live.ts";
+export { LIVE_VOICES, DEFAULT_LIVE_VOICE, MAX_LIVE_TRANSCRIPT_ENTRIES, isLiveVoice, sanitizeLiveTranscript, upsertLiveTranscript } from "./contracts/live.ts";
+export type { LiveVoiceId, LivePhase, LiveTranscriptEntry, LiveAvailability, LiveClientEvent, LiveRequest, LiveSeen } from "./contracts/live.ts";
 export * from "./cost-summary.ts";
 export { CLAUDE_CODE_PROVIDER, CLAUDE_CODE_MINIMUM_VERSION, CLAUDE_CODE_MODEL_ALIASES, type ClaudeCodeStatus } from "./contracts/claude-code.ts";
 export { ANTIGRAVITY_PROVIDER, ANTIGRAVITY_MINIMUM_VERSION, isAntigravitySideContinuationUnavailable, type AntigravityStatus } from "./contracts/antigravity.ts";

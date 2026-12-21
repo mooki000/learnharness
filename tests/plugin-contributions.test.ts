@@ -68,20 +68,6 @@ test("an input-scoped plugin can distinguish a fresh request from a continuation
 	assert.deepEqual(await follow.tools[0]!.execute("read", { learnerMessageId: "new-input" }), textResult("no request"));
 });
 
-test("conversation tools only appear with an admitted live learner message", async t => {
-	const f = fixture(t); f.plugin();
-	await f.host.initialize();
-	const ctx = await f.context();
-	ctx.registerTools({ agents: ["teacher"], create(context) {
-		return context.live ? [native("assess_speech", async () => textResult(context.learnerMessageId!))] : [];
-	} });
-	const fresh = { ...turn(), learnerMessageId: "spoken" };
-	assert.equal(f.host.agentContributions(fresh, []).tools.length, 0);
-	assert.equal(f.host.agentContributions({ ...turn(), live: true }, []).tools.length, 0);
-	const live = f.host.agentContributions({ ...fresh, live: true }, []);
-	assert.deepEqual(await live.tools[0]!.execute("call", { learnerMessageId: "unrelated" }), textResult("spoken"));
-});
-
 test("registrations copy explicit role targets, unregister idempotently, and stay activation-owned", async t => {
 	const f = fixture(t); f.plugin();
 	await f.host.initialize(); assert.deepEqual(f.host.agentContributions(turn(), []), { instructions: [], tools: [] });

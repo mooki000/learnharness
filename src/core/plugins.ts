@@ -133,9 +133,6 @@ export interface PluginToolContext {
 	/** ID of the fresh learner message admitted for this turn, if any.
 	 * Absent for retries, continuations, answers and background work. */
 	readonly learnerMessageId?: string;
-	/** Only on a fresh learner message delegated by a two-way voice call.
-	 * Not a recording exercise, quiz answer, typed message or retry. */
-	readonly live?: true;
 }
 /** A fresh native Pi loadout per conversation turn; no private app imports. */
 export interface PluginTools {

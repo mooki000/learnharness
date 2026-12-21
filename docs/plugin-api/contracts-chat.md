@@ -164,12 +164,13 @@ export interface ChatRecord {
     settings?: ChatSettings;
     sideChats?: SideChatThread[];
     liveTranscript?: LiveTranscriptEntry[];
-    liveHandoff?: LiveHandoff;
+    liveRequest?: LiveRequest;
+    liveSeen?: LiveSeen;
     version?: number;
 }
 ```
 
-**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [LiveHandoff](live-handoff.md#livehandoff), [LiveTranscriptEntry](contracts-live.md#livetranscriptentry), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [LiveRequest](contracts-live.md#liverequest), [LiveSeen](contracts-live.md#liveseen), [LiveTranscriptEntry](contracts-live.md#livetranscriptentry), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -186,7 +187,8 @@ export interface ChatRecord {
 - [settings](#chatrecord-settings)
 - [sideChats](#chatrecord-sidechats)
 - [liveTranscript](#chatrecord-livetranscript)
-- [liveHandoff](#chatrecord-livehandoff)
+- [liveRequest](#chatrecord-liverequest)
+- [liveSeen](#chatrecord-liveseen)
 - [version](#chatrecord-version)
 
 ### ChatRecord id
@@ -289,12 +291,20 @@ Durable Live Voice spoken transcript, appended across voice reconnects.
 liveTranscript?: LiveTranscriptEntry[];
 ```
 
-### ChatRecord liveHandoff
+### ChatRecord liveRequest
 
-One learner-requested practice transition, consumed with the next eligible input.
+What the voice asked the lesson to put on screen; taken by the next turn that can.
 
 ```ts
-liveHandoff?: LiveHandoff;
+liveRequest?: LiveRequest;
+```
+
+### ChatRecord liveSeen
+
+The newest voice turns the tutor has been told about.
+
+```ts
+liveSeen?: LiveSeen;
 ```
 
 ### ChatRecord version

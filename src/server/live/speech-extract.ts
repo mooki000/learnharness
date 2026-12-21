@@ -5,6 +5,7 @@ import {
 	type PlanTree,
 } from "../../core/contracts/plan.ts";
 import type { LiveTranscriptEntry } from "../../core/contracts/live.ts";
+import type { ChatInput } from "../../core/input-events.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
 import {
 	PRACTICE_PROBLEM_TOOL,
@@ -19,7 +20,7 @@ import {
 	normalizeQuizType,
 	questionDisplayOptions,
 	resolveCorrect,
-	type QuestionAnswerData,
+	type AnswerRequest,
 	type QuestionData,
 	type QuizOption,
 } from "../../core/question-core.ts";
@@ -100,11 +101,6 @@ function formatPosedQuestionForSpeech(block: ToolCallBlock): string | null {
 	return lines.join("\n");
 }
 
-/** Extract intermediate spoken commentary from an assistant toolUse step. */
-export function extractAssistantCommentary(message: LhMessage): string {
-	return extractMessageProse(message).join("\n\n").trim();
-}
-
 /** Extract the complete learner-facing prose and posed question from a finished turn's new messages. */
 export function extractTurnSpokenSummary(messages: readonly LhMessage[]): string {
 	const sections: string[] = [];
@@ -141,12 +137,7 @@ export function extractTurnSpokenSummary(messages: readonly LhMessage[]): string
 	return lastError ?? "";
 }
 
-export type SpokenInputResolution =
-	| { kind: "text" }
-	| { kind: "answer"; toolCallId: string; answer: QuestionAnswerData }
-	| { kind: "quiz-unmatched"; promptHint: string };
-
-const DONT_KNOW_PATTERN = /^(?:i\s+don'?t\s+know|don'?t\s+know|no\s+idea|not\s+sure|idk|skip\s+it|pass|わからない|分からない|わかりません|分かりません)[.!?。！？\s]*$/i;
+const DONT_KNOW_PATTERN = /^(?:i\s+don'?t\s+know|don'?t\s+know|no\s+idea|not\s+sure|idk|わからない|分からない|わかりません|分かりません)[.!?。！？\s]*$/i;
 
 function normalizeMatchText(value: string): string {
 	return value
@@ -219,75 +210,20 @@ function matchSingleOption(spoken: string, options: QuizOption[], optionOrder?: 
 	return null;
 }
 
-/**
- * Route a voice-delegated learner utterance cleanly against any dangling builtin question
- * so free-recall (`explain`/`recall`), `ask_user_question`, and clearly chosen `quiz` answers
- * submit as real tool results instead of breaking tool-call adjacency.
- */
-export function resolveSpokenInput(messages: readonly LhMessage[], spokenText: string): SpokenInputResolution {
+/** A spoken answer to the open built-in question, as the input the card itself would send.
+ * Undefined when nothing like that is open or no option was named: never guess an answer. */
+export function resolveSpokenInput(messages: readonly LhMessage[], spokenText: string): Extract<ChatInput, { type: "answer" }> | undefined {
 	const pending = danglingQuestionOf(messages);
-	if (!pending) return { kind: "text" };
-
-	const trimmed = spokenText.trim();
-	const qd = buildQuestionDataFromPending(pending);
-	if (!qd) return { kind: "text" };
-
-	if (qd.kind === "explain") {
-		const dontKnow = DONT_KNOW_PATTERN.test(trimmed);
-		return {
-			kind: "answer",
-			toolCallId: pending.toolCallId,
-			answer: buildAnswer(qd, dontKnow ? { dontKnow: true } : { text: trimmed }, pending.tool),
-		};
-	}
-
-	if (qd.kind === "ask") {
-		if (DONT_KNOW_PATTERN.test(trimmed)) {
-			return { kind: "answer", toolCallId: pending.toolCallId, answer: buildAnswer(qd, { dontKnow: true }, pending.tool) };
-		}
-		if (qd.mode === "text") {
-			return { kind: "answer", toolCallId: pending.toolCallId, answer: buildAnswer(qd, { text: trimmed }, pending.tool) };
-		}
-		const matched = qd.mode === "single-select" ? matchSingleOption(trimmed, qd.options, qd.optionOrder) : null;
-		return {
-			kind: "answer",
-			toolCallId: pending.toolCallId,
-			answer: buildAnswer(qd, matched ? { values: [matched.value] } : { other: trimmed }, pending.tool),
-		};
-	}
-
-	if (DONT_KNOW_PATTERN.test(trimmed)) {
-		return { kind: "answer", toolCallId: pending.toolCallId, answer: buildAnswer(qd, { dontKnow: true }, pending.tool) };
-	}
-	if (qd.mode === "single-select") {
-		const matched = matchSingleOption(trimmed, qd.options, qd.optionOrder);
-		if (matched) {
-			return {
-				kind: "answer",
-				toolCallId: pending.toolCallId,
-				answer: buildAnswer(qd, { values: [matched.value] }, pending.tool),
-			};
-		}
-	} else if (qd.mode === "multi-select") {
-		const matched = matchMultipleOptions(trimmed, qd.options, qd.optionOrder);
-		if (matched && matched.length > 0) {
-			return {
-				kind: "answer",
-				toolCallId: pending.toolCallId,
-				answer: buildAnswer(qd, { values: matched.map((opt) => opt.value) }, pending.tool),
-			};
-		}
-	}
-	const letters = qd.optionOrder ? Object.keys(qd.optionOrder) : undefined;
-	const optionSummary = qd.options
-		.map((opt, i) => `${letters?.[i] ? `${letters[i]}.` : `${i + 1}.`} ${opt.label}`)
-		.join(" | ");
-	return {
-		kind: "quiz-unmatched",
-		promptHint:
-			`There is a multiple-choice quiz currently waiting on screen ("${qd.question}"; options: ${optionSummary}). ` +
-			`The learner said: "${trimmed}". Do not reveal the correct answer; briefly help or ask them to pick one of the displayed options (by letter, option text, "I don't know", or by clicking in the quiz card).`,
-	};
+	const question = pending && buildQuestionDataFromPending(pending);
+	if (!question) return;
+	const spoken = spokenText.trim();
+	const request: AnswerRequest | undefined = DONT_KNOW_PATTERN.test(spoken) ? { dontKnow: true }
+		: question.mode === "text" ? { text: spoken }
+			: (() => {
+				const chosen = question.mode === "multi-select" ? matchMultipleOptions(spoken, question.options, question.optionOrder) : [matchSingleOption(spoken, question.options, question.optionOrder)];
+				return chosen?.[0] ? { values: chosen.map((option) => option!.value) } : undefined;
+			})();
+	return request && { type: "answer", toolCallId: pending.toolCallId, answer: buildAnswer(question, request, pending.tool) };
 }
 
 const MAX_PLAN_NODES = 24;
@@ -600,8 +536,6 @@ function extractActivePrompt(messages: readonly LhMessage[]): { activePrompt?: s
 
 export interface LiveSessionContextSnapshot {
 	planSummary?: string;
-	planTitles?: string;
-	compactMemory?: string;
 	recentTurns?: string;
 	priorVoiceTurns?: string;
 	activePrompt?: string;
@@ -625,24 +559,6 @@ export function extractPriorVoiceTurns(entries: readonly LiveTranscriptEntry[] |
 		.join("\n");
 }
 
-function extractPlanTitles(tree: PlanTree | undefined, messages: readonly LhMessage[]): string | undefined {
-	let titles: string[] = [];
-	if (tree && tree.nodes.length > 0) {
-		titles = tree.nodes.map((node) => collapseInline(node.title)).filter(Boolean);
-	} else {
-		for (let i = messages.length - 1; i >= 0; i--) {
-			const message = messages[i]!;
-			if (message.role !== "custom" || message.customType !== "plan-block") continue;
-			const parsed = PlanBlockMarkerSchema.safeParse(message.details);
-			if (!parsed.success || parsed.data.block.nodes.length === 0) continue;
-			titles = parsed.data.block.nodes.map((node) => collapseInline(node.title)).filter(Boolean);
-			break;
-		}
-	}
-	if (titles.length === 0) return undefined;
-	return titles.slice(0, MAX_PLAN_NODES).map((title, i) => `${i + 1}. ${title}`).join("; ");
-}
-
 /** Build a compact, spoiler-free snapshot of the session plan, recent turns, prior voice chat, and active prompt for Live connect. */
 export function extractLiveSessionContext(record: {
 	messages: readonly LhMessage[];
@@ -650,66 +566,14 @@ export function extractLiveSessionContext(record: {
 	liveTranscript?: readonly LiveTranscriptEntry[];
 }): LiveSessionContextSnapshot {
 	const planSummary = extractPlanSummary(record.tree, record.messages);
-	const planTitles = extractPlanTitles(record.tree, record.messages);
-	const compactMemory = buildCompactLiveMemorySummary(record) || undefined;
 	const recentTurns = extractRecentTurns(record.messages);
 	const priorVoiceTurns = extractPriorVoiceTurns(record.liveTranscript);
 	const { activePrompt, hasPendingQuestion } = extractActivePrompt(record.messages);
 	return {
 		...(planSummary ? { planSummary } : {}),
-		...(planTitles ? { planTitles } : {}),
-		...(compactMemory ? { compactMemory } : {}),
 		...(recentTurns ? { recentTurns } : {}),
 		...(priorVoiceTurns ? { priorVoiceTurns } : {}),
 		...(activePrompt ? { activePrompt } : {}),
 		hasPendingQuestion,
 	};
-}
-
-/** Build a tight (<240 char), spoiler-free summary of session origin and plan progress
- *  so fallback replies fit inside a single 500-byte Live Voice delegation chunk. */
-export function buildCompactLiveMemorySummary(record: {
-	messages: readonly LhMessage[];
-	tree?: PlanTree;
-}): string {
-	const parts: string[] = [];
-	const firstUser = record.messages.find((m): m is Extract<LhMessage, { role: "user" }> => m.role === "user");
-	const opening = firstUser ? collapseInline(extractUserMessageText(firstUser)) : "";
-	if (opening) {
-		parts.push(`started with "${truncateCodepoints(opening, 60)}"`);
-	}
-
-	let planItems: { title: string; status: "current" | "visited" | "upcoming" }[] = [];
-	if (record.tree && record.tree.nodes.length > 0) {
-		const statuses = derivePlanStatusesLh(record.tree, record.messages);
-		planItems = record.tree.nodes
-			.map((node) => ({ title: collapseInline(node.title), status: derivedNodeStatus(statuses, node.id) }))
-			.filter((item) => item.title.length > 0);
-	} else {
-		for (let i = record.messages.length - 1; i >= 0; i--) {
-			const message = record.messages[i]!;
-			if (message.role !== "custom" || message.customType !== "plan-block") continue;
-			const parsed = PlanBlockMarkerSchema.safeParse(message.details);
-			if (!parsed.success || parsed.data.block.nodes.length === 0) continue;
-			planItems = parsed.data.block.nodes
-				.map((node) => ({ title: collapseInline(node.title), status: node.status ?? "upcoming" }))
-				.filter((item) => item.title.length > 0);
-			break;
-		}
-	}
-
-	if (planItems.length > 0) {
-		const visited = planItems.filter((item) => item.status === "visited").map((item) => item.title);
-		const current = planItems.find((item) => item.status === "current")?.title;
-		const upcomingCount = planItems.filter((item) => item.status === "upcoming").length;
-		if (visited.length > 0) {
-			const shown = visited.slice(0, 4).join(", ");
-			const more = visited.length > 4 ? ` (+${visited.length - 4})` : "";
-			parts.push(`covered ${shown}${more}`);
-		}
-		if (current) parts.push(`now on ${truncateCodepoints(current, 45)}`);
-		if (upcomingCount > 0) parts.push(`${upcomingCount} topics ahead`);
-	}
-
-	return truncateCodepoints(parts.join("; "), 240);
 }

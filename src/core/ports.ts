@@ -31,7 +31,7 @@ import type {
 	TurnUsage,
 	NotesSource,
 } from "./contracts.ts";
-import type { LiveTranscriptEntry } from "./contracts/live.ts";
+import type { LiveSeen, LiveTranscriptEntry } from "./contracts/live.ts";
 import type { UserSettings } from "./settings.ts";
 import type { Theme, ThemeFile } from "./themes.ts";
 
@@ -58,8 +58,9 @@ export interface PluginTaskRecordStore {
 export interface ChatWriteOptions {
 	/** Native ACP input and settlement must commit by rename, even without a resume reference. */
 	nativeSettlement?: boolean;
-	/** Clear only this queued voice request in the same write as its admitted input. */
-	consumeLiveHandoff?: string;
+	/** Record in the same write as an admitted input what it told the tutor about the call:
+	 * the voice turns, and the request it took (which must still be the waiting one). */
+	tookVoice?: { seen: LiveSeen; request?: string };
 }
 
 export interface ChatStore {
@@ -116,8 +117,8 @@ export interface ChatStore {
 	 *  saves. Returns the stored entries, or null when the chat is unknown.
 	 *  Silent; does not bump updatedAt. */
 	updateLiveTranscript(id: string, update: (entries: LiveTranscriptEntry[]) => LiveTranscriptEntry[]): LiveTranscriptEntry[] | null;
-	/** Compare-and-set one session's pending practice request. */
-	setLiveHandoff(id: string, expected: string | undefined, next: ChatRecord["liveHandoff"]): boolean;
+	/** Compare-and-set the one request of the voice that waits for the lesson. */
+	setLiveRequest(id: string, expected: string | undefined, next: ChatRecord["liveRequest"]): boolean;
 }
 
 // ─── GraphStore — the append-only evidence ledgers (data/graph) ──────────────

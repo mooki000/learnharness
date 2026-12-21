@@ -33,7 +33,7 @@ import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, C
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage, isDictationEngineId, isGroqDictationModel } from "../core/dictation.ts";
-import { isLiveProvider, normalizeBaseUrl, sanitizeDictationSettings } from "../core/settings.ts";
+import { normalizeBaseUrl, sanitizeDictationSettings } from "../core/settings.ts";
 import { parseFileAccessSettings } from "../core/file-access.ts";
 import { codexSpeedsFor, isCodexSpeed } from "../core/codex-speed.ts";
 
@@ -210,10 +210,6 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 	const prompts = parseBooleanMap(raw.prompts, "prompts");
 	if (prompts.error) return { ok: false, error: prompts.error };
 	if (prompts.map) settings.prompts = prompts.map;
-	if (raw.liveProvider !== undefined) {
-		if (!isLiveProvider(raw.liveProvider)) return { ok: false, error: 'liveProvider must be "codex" or "openai"' };
-		settings.liveProvider = raw.liveProvider;
-	}
 	if (raw.livePrompt !== undefined) {
 		if (typeof raw.livePrompt !== "string") {
 			return { ok: false, error: "livePrompt must be a string" };

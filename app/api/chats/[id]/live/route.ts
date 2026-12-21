@@ -1,35 +1,27 @@
 import {
+	handleLiveChangeRequest,
 	handleLiveEventsRequest,
-	handleLiveHandoffRequest,
 	handleLivePreviewRequest,
-	handleLivePauseRequest,
 	handleLiveStartRequest,
 	handleLiveStopRequest,
 } from "@/src/server";
 
-export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }) {
-	const { id } = await ctx.params;
-	return handleLiveStartRequest(id, request);
+type Context = { params: Promise<{ id: string }> };
+
+export async function POST(request: Request, ctx: Context) {
+	return handleLiveStartRequest((await ctx.params).id, request);
 }
 
-export async function GET(request: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function GET(request: Request, ctx: Context) {
 	const { id } = await ctx.params;
 	const preview = new URL(request.url).searchParams.get("preview");
-	if (preview) return handleLivePreviewRequest(id, preview);
-	return handleLiveEventsRequest(id, request);
+	return preview ? handleLivePreviewRequest(id, preview) : handleLiveEventsRequest(id, request);
 }
 
-export async function PUT(request: Request, ctx: { params: Promise<{ id: string }> }) {
-	const { id } = await ctx.params;
-	return handleLiveHandoffRequest(id, request);
+export async function PATCH(request: Request, ctx: Context) {
+	return handleLiveChangeRequest((await ctx.params).id, request);
 }
 
-export async function PATCH(request: Request, ctx: { params: Promise<{ id: string }> }) {
-	const { id } = await ctx.params;
-	return handleLivePauseRequest(id, request);
-}
-
-export async function DELETE(request: Request, ctx: { params: Promise<{ id: string }> }) {
-	const { id } = await ctx.params;
-	return handleLiveStopRequest(id, request);
+export async function DELETE(request: Request, ctx: Context) {
+	return handleLiveStopRequest((await ctx.params).id, request);
 }

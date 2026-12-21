@@ -12,19 +12,17 @@ import { InteractionLayersProvider } from "../components/interaction-layers.tsx"
 import { LiveVoiceBar, type LiveVoiceController } from "../components/live-voice.tsx";
 import { LiveTranscript, formatLiveTranscriptText } from "../components/live-transcript.tsx";
 import { StatsBar } from "../components/stats-bar.tsx";
-import { LIVE_VOICES, OPENAI_LIVE_VOICES, isLiveVoice } from "../src/core/contracts/live.ts";
 
 function mockLive(overrides: Partial<LiveVoiceController> = {}): LiveVoiceController {
 	return {
 		available: true,
-		mode: "codex",
-		voices: LIVE_VOICES,
 		phase: "listening",
 		active: true,
 		paused: false,
 		muted: false,
-		voice: "sol",
-		handoff: { busy: false, run: async () => {} },
+		voice: "harema",
+		waiting: null,
+		cancelWaiting: async () => {},
 		transcriptHistory: [],
 		error: null,
 		setVoice: () => {},
@@ -33,23 +31,10 @@ function mockLive(overrides: Partial<LiveVoiceController> = {}): LiveVoiceContro
 		togglePause: async () => {},
 		toggleMute: () => {},
 		clearError: () => {},
-		clearTranscript: () => {},
+		clearTranscript: async () => {},
 		...overrides,
 	};
 }
-
-test("Live identifies API billing and the Japanese voice before and during connection", () => {
-	const live = mockLive({ mode: "openai", voices: OPENAI_LIVE_VOICES, voice: "harema", active: false, phase: "idle" });
-	const idle = renderToStaticMarkup(<InteractionLayersProvider><LiveVoiceBar live={live} /></InteractionLayersProvider>);
-	assert.match(idle, /aria-label="Choose live voice \(Harema \(Japanese\) · GPT Live 1\.2 · OpenAI API\)"/);
-	assert.match(idle, /aria-label="Start live voice \(GPT Live 1\.2 · OpenAI API\)"/);
-	const connecting = renderToStaticMarkup(<InteractionLayersProvider><LiveVoiceBar live={{ ...live, active: true, phase: "connecting" }} /></InteractionLayersProvider>);
-	assert.match(connecting, /Connecting…/);
-	assert.match(connecting, /GPT Live 1\.2 · OpenAI API/);
-	assert.doesNotMatch(connecting, /Codex/);
-	for (const id of ["sol", "harema", "shida", "marin", "cedar"]) assert.ok(isLiveVoice(id));
-	for (const id of ["Harema", "invalid", null, 1]) assert.equal(isLiveVoice(id), false);
-});
 
 test("the voice menu escapes the clipped mic lane; its options, Escape and outside dismissal still work", async () => {
 	const dom = parseHTML('<html><body><div id="session"><div id="lane" style="overflow:clip"></div></div></body></html>');
@@ -70,11 +55,11 @@ test("the voice menu escapes the clipped mic lane; its options, Escape and outsi
 		await act(async () => trigger.click());
 		assert.equal(menu()?.parentElement, session);
 		assert.equal(trigger.getAttribute("aria-expanded"), "true");
-		const choice = [...menu()!.querySelectorAll("button")].find(button => button.textContent === "Breeze")!;
+		const choice = [...menu()!.querySelectorAll("button")].find(button => button.textContent === "Cedar")!;
 		await act(async () => choice.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true })));
 		assert.ok(choice.isConnected);
 		await act(async () => choice.click());
-		assert.deepEqual(selected, ["breeze"]);
+		assert.deepEqual(selected, ["cedar"]);
 		assert.equal(menu(), null);
 
 		await act(async () => trigger.click());
@@ -86,7 +71,7 @@ test("the voice menu escapes the clipped mic lane; its options, Escape and outsi
 		await act(async () => session.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true })));
 		assert.equal(menu(), null);
 		assert.equal(trigger.getAttribute("aria-expanded"), "false");
-		assert.deepEqual(selected, ["breeze"]);
+		assert.deepEqual(selected, ["cedar"]);
 	} finally {
 		await act(async () => root.unmount());
 		restore();
@@ -111,7 +96,7 @@ test("LiveTranscript renders scrollable voice transcript history during and afte
 	assert.ok(activeHtml.includes("食べなかったはどういう意味？"));
 	assert.ok(activeHtml.includes("It means didn&#x27;t eat — negative plus past."));
 	assert.ok(activeHtml.includes('data-testid="live-transcript-copy"'));
-	assert.match(activeHtml, /End &amp; send to chat/);
+	assert.doesNotMatch(activeHtml, /<select|send to chat/i, "the voice decides when the lesson takes over");
 	assert.doesNotMatch(activeHtml, /Clear voice transcript/);
 
 	const endedHtml = renderToStaticMarkup(
@@ -119,7 +104,6 @@ test("LiveTranscript renders scrollable voice transcript history during and afte
 	);
 	assert.match(endedHtml, /This lesson · 2 turns/);
 	assert.match(endedHtml, /Clear voice transcript/);
-	assert.match(endedHtml, /Send to chat/);
 	assert.equal(
 		formatLiveTranscriptText(history),
 		"You: 食べなかったはどういう意味？\n\nTutor: It means didn't eat — negative plus past.",
@@ -180,7 +164,7 @@ test("LiveVoiceBar and LiveTranscript render Pause/Resume states and Resume idle
 test("LiveVoiceBar uses container-scoped overflow-hidden layout so controls never wrap or bleed into StatsBar neighbors", () => {
 	const html = renderToStaticMarkup(
 		<InteractionLayersProvider>
-			<LiveVoiceBar live={mockLive({ active: true, phase: "listening", voice: "sol" })} />
+			<LiveVoiceBar live={mockLive({ active: true, phase: "listening" })} />
 		</InteractionLayersProvider>,
 	);
 	const barTag = html.match(/<div[^>]*data-testid="live-voice-bar"[^>]*>/)?.[0] ?? "";
@@ -198,11 +182,20 @@ test("LiveVoiceBar uses container-scoped overflow-hidden layout so controls neve
 			<StatsBar
 				turns={[]}
 				chatId="chat_narrow"
-				dictationSlot={<LiveVoiceBar live={mockLive({ active: true, phase: "listening", voice: "sol" })} />}
+				dictationSlot={<LiveVoiceBar live={mockLive({ active: true, phase: "listening" })} />}
 			/>
 		</InteractionLayersProvider>,
 	);
 	const statsTag = statsHtml.match(/<div[^>]*data-testid="stats-bar"[^>]*>/)?.[0] ?? "";
 	assert.ok(statsTag.includes("flex-wrap"), "StatsBar must wrap on narrow viewports so End never clips");
 	assert.ok(statsHtml.includes("min-w-[7.5rem]"), "StatsBar dictationSlot must reserve minimum usable width before wrapping");
+});
+
+test("the transcript shows what comes next on screen, and the learner can take it back", () => {
+	const waiting = { id: "r1", request: "A dictation on も and の.", user: 1, assistant: 1 };
+	const html = renderToStaticMarkup(<LiveTranscript live={mockLive({ active: false, phase: "idle", waiting })} />);
+	assert.match(html, /Next on screen:.*A dictation on も and の\..*after the open question.*Never mind/);
+	assert.doesNotMatch(renderToStaticMarkup(<LiveTranscript live={mockLive()} />), /Next on screen/);
+	const held = renderToStaticMarkup(<InteractionLayersProvider><LiveVoiceBar live={mockLive({ phase: "held" })} /></InteractionLayersProvider>);
+	assert.match(held, /On hold/);
 });

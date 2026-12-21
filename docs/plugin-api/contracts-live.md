@@ -4,7 +4,70 @@
 
 [API index](README.md) · [Data access and host boundaries](../plugin-authoring.md#backend-and-data)
 
+- [LiveRequest](#liverequest) — supporting declaration
+- [LiveSeen](#liveseen) — supporting declaration
 - [LiveTranscriptEntry](#livetranscriptentry) — supporting declaration
+
+## LiveRequest
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+Browser-safe contracts for Live Voice: one GPT Live call beside a lesson.
+
+What the voice asked the lesson to put on screen, kept until a turn can take it.
+`user` and `assistant` bookmark the voice turns that led to it.
+
+```ts
+export interface LiveRequest {
+    id: string;
+    request: string;
+    user: number;
+    assistant: number;
+}
+```
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [id](#liverequest-id)
+- [request](#liverequest-request)
+- [user](#liverequest-user)
+- [assistant](#liverequest-assistant)
+
+### LiveRequest id
+
+```ts
+id: string;
+```
+
+### LiveRequest request
+
+```ts
+request: string;
+```
+
+### LiveRequest user
+
+```ts
+user: number;
+```
+
+### LiveRequest assistant
+
+```ts
+assistant: number;
+```
+
+## LiveSeen
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+The newest voice turns the lesson's tutor has been told about.
+
+```ts
+export type LiveSeen = Pick<LiveRequest, "user" | "assistant">;
+```
+
+**Related types:** [LiveRequest](contracts-live.md#liverequest).
 
 ## LiveTranscriptEntry
 
