@@ -860,7 +860,7 @@ export async function handleChatInput(
 	const contributions = pluginContributions;
 	const agentOpts: AgentBuildOptions = {
 		pluginContributions: contributions && learnerMessageId
-			? (context, reserved) => contributions({ ...context, learnerMessageId }, reserved)
+			? (context, reserved) => contributions({ ...context, learnerMessageId, ...(options.live ? { live: true } : {}) }, reserved)
 			: contributions,
 		engine,
 		callPurpose,

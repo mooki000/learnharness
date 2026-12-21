@@ -29,7 +29,7 @@ import {
 } from "../../agent/subscription-bridge.ts";
 import { handleChatInput } from "../chat-handler.ts";
 import { prepareAndSteerChat } from "../jobs.ts";
-import { gatherLiveContext } from "../plugin-live-context.ts";
+import { gatherLiveContext, type LiveContextInput } from "../plugin-live-context.ts";
 import { getPluginHost } from "../plugins.ts";
 import { sideChats } from "../side-chat.ts";
 import { effectiveSettings, stores } from "../stores.ts";
@@ -99,7 +99,7 @@ export interface LiveSessionDeps {
 	askSideQuestion?: (chatId: string, text: string, anchorMessageId: string) => Promise<Response>;
 	getLivePrompt?: () => string | undefined;
 	// FORK: the plugins' note on the lesson, asked once when a call starts (plugin-live-context.ts).
-	getLiveContext?: (chatId: string) => Promise<string | undefined>;
+	getLiveContext?: (input: LiveContextInput) => Promise<string | undefined>;
 	steerChat: (chatId: string, text: string) => Promise<"accepted" | "settled" | "stale">;
 	isRunning: (chatId: string) => boolean;
 	getRunningTurn: (chatId: string) => { subscribe(): ReadableStream<Uint8Array> } | undefined;
@@ -657,7 +657,12 @@ export function createLiveSessionManager(deps: LiveSessionDeps): LiveSessionMana
 		const customInstructions = deps.getLivePrompt?.()?.trim() || undefined;
 		// FORK: whatever a plugin says, the call starts without it rather than not at all.
 		let subjectNotes: string | undefined;
-		try { subjectNotes = (await deps.getLiveContext?.(params.chatId))?.trim() || undefined; }
+		try {
+			subjectNotes = (await deps.getLiveContext?.({
+				chatId: params.chatId,
+				...(mode === "openai" && !sessionContext.activePrompt && !sessionContext.hasPendingQuestion ? { profile: true } : {}),
+			}))?.trim() || undefined;
+		}
 		catch (error) { logLiveDiagnostic(`[live] plugin notes unavailable (${params.chatId}): ${error instanceof Error ? error.message : String(error)}`); }
 		const instructions = buildTutorLiveInstructions({
 			sessionTitle: freshRecord.title,
@@ -1017,7 +1022,7 @@ function defaultDeps(): LiveSessionDeps {
 			}, { extraInstructions });
 		},
 		getLivePrompt: () => effectiveSettings().agent.livePrompt ?? undefined,
-		getLiveContext: async (chatId) => gatherLiveContext(await getPluginHost(), { chatId }),
+		getLiveContext: async input => gatherLiveContext(await getPluginHost(), input),
 		steerChat: (chatId, text) => prepareAndSteerChat(chatId, { type: "steer", id: `steer_${randomUUID()}`, text }),
 		isRunning: (chatId) => isTurnRunning(chatId),
 		getRunningTurn: (chatId) => runningTurn(chatId),

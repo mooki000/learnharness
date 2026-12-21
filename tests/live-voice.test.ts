@@ -230,7 +230,13 @@ test("GPT Live 1.2 uses the selected API voice, delegates the right speech once 
 		getEndpoint: () => undefined, getOpenAI: () => ({ apiKey: key }),
 		isCodexConnected: refuse, watchCodexAbort: refuse, refreshCodex: refuse, leaseCodexAuth: refuse,
 		getChat: () => ({ id: "app-id", messages: [] }),
-		getLiveContext: async () => "Japanese note",
+		getLiveContext: input => gatherLiveContext({
+			list: () => [{ id: "japanese", enabled: true, status: "active" }],
+			call: async (_id, _op, request) => ({
+				text: "Japanese note",
+				profile: (request as { profile?: true }).profile ? `${"漢".repeat(800)} review past tense` : undefined,
+			}),
+		}, input),
 		getRunningTurn: () => undefined, steerChat: refuse, isRunning: () => false,
 		runChatInput: async (_id, input, options) => {
 			requested.push({ input, options });
@@ -244,6 +250,7 @@ test("GPT Live 1.2 uses the selected API voice, delegates the right speech once 
 				assert.equal(new Headers(init?.headers).get("authorization"), "Bearer test-key");
 				const { session, transport } = JSON.parse(String(init?.body));
 				assert.match(session.instructions, /Japanese note/);
+				assert.match(session.instructions, /漢{800} review past tense/);
 				assert.equal(session.model, "gpt-live-1.2");
 				assert.equal(session.store, false);
 				assert.equal(session.audio.output.voice, "shida");
@@ -1792,6 +1799,33 @@ test("gatherLiveContext asks every active plugin for liveContext with the chat i
 	assert.equal(await gatherLiveContext({ list: () => [], call: async () => undefined }, { chatId: "chat_x" }), undefined);
 });
 
+test("an unanswered question suppresses API study hints without losing speech guidance", async () => {
+	const question = assistantMessage([{
+		type: "toolCall", id: "q", name: "explain",
+		arguments: { type: "check", nodeId: "verbs", question: "How do you form the past?", correctAnswer: "private solution" },
+	}], "toolUse");
+	const { manager, seen } = notesManager({
+		getOpenAI: () => ({ apiKey: "fixture" }),
+		getLiveContext: async input => input.profile ? "private review" : "Speak slowly.",
+	}, { id: "chat_notes", kind: "teach", messages: [question] });
+	await manager.start({ chatId: "chat_notes", mode: "openai", sdpOffer: "v=0\r\nm=audio 9 RTP/AVP 0" });
+	assert.match(seen.instructions, /Speak slowly\./);
+	assert.match(seen.instructions, /How do you form the past/);
+	assert.doesNotMatch(seen.instructions, /private (review|solution)/);
+	await manager.stop("chat_notes");
+});
+
+test("an unsolicited or oversized study profile never spills into voice instructions", async () => {
+	let profile = "private correction";
+	const host = {
+		list: () => [{ id: "japanese", enabled: true, status: "active" as const }],
+		call: async () => ({ text: "Read slowly.", profile }),
+	};
+	assert.equal(await gatherLiveContext(host, { chatId: "other" }), "Read slowly.");
+	profile = "漢".repeat(4801);
+	assert.equal(await gatherLiveContext(host, { chatId: "api", profile: true }), "Read slowly.");
+});
+
 test("createLiveSessionManager seeds the plugins' note once; a failing, odd or slow plugin adds nothing and never breaks or holds up the start", async () => {
 	const stalled = Promise.withResolvers<{ text: string }>();
 	const calls: { id: string; operation: string; input: unknown }[] = [];
@@ -1806,7 +1840,7 @@ test("createLiveSessionManager seeds the plugins' note once; a failing, odd or s
 		},
 	};
 	const { manager, seen } = notesManager({
-		getLiveContext: (chatId) => gatherLiveContext(host, { chatId }, 30),
+		getLiveContext: input => gatherLiveContext(host, input, 30),
 		getLivePrompt: () => notesBase.customInstructions,
 	}, { id: "chat_notes", title: "日本語", kind: "teach", messages: [], liveTranscript: notesVoiceHistory });
 	const started = Date.now();
@@ -1844,7 +1878,7 @@ test("createLiveSessionManager in endpoint mode puts the plugins' note in the in
 	const { manager, seen } = notesManager({
 		getEndpoint: () => ({ baseUrl: "https://voice.example/v1" }),
 		getLivePrompt: () => "Mix Japanese and English naturally.",
-		getLiveContext: async (chatId) => { asked.push(chatId); return `${SUBJECT_NOTE}\nSecond plugin: review the te-form.`; },
+		getLiveContext: async input => { assert.equal(input.profile, undefined); asked.push(input.chatId); return `${SUBJECT_NOTE}\nSecond plugin: review the te-form.`; },
 	});
 	await manager.start({ chatId: "chat_notes", sdpOffer: "v=0\r\n" });
 	assert.deepEqual(asked, ["chat_notes"]);
