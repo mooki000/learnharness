@@ -292,6 +292,19 @@ test("the voice hears how it went on screen and what is there now, without the a
 	assert.match(String(updates(c.sent).at(-1)![2]), /set a card aside.*Nothing is open/);
 });
 
+test("inside a set the voice hears what was given and found, without the notes to the tutor, and what is open now", async (t) => {
+	const c = await call(t, {}, [quizCall()]);
+	const result = { verdict: "unmarked", typed: "犬は猫を見る", accepted: ["犬が猫を見る。"], id: "44bf", next: "Judge it with jp_mark." };
+	const answered = (found: object) => ({ id: "msg_r", role: "toolResult", toolCallId: "call_card", toolName: "jp_dictate", isError: false, content: [], timestamp: 1, details: { kind: "plugin-question", grading: { result: found } } }) as unknown as LhMessage;
+	await c.lesson("record-changed", answered(result));
+	const [kind, id, text] = updates(c.sent).at(-1)!;
+	assert.deepEqual([kind, id], ["know", null]);
+	assert.match(String(text), /^Lesson: they answered on screen: .*"typed":"犬は猫を見る","accepted":\["犬が猫を見る。"\].*On screen now: .*topic marker/);
+	assert.doesNotMatch(String(text), /44bf|jp_mark/);
+	await c.lesson("record-changed", answered({ ...result, accepted: ["長い".repeat(900)] }));
+	assert.match(String(updates(c.sent).at(-1)![2]), /On screen now: .*topic marker/, "a long finding never pushes that out");
+});
+
 test("a long reply on screen never pushes out what is open now", async (t) => {
 	const c = await call(t);
 	await c.lesson("turn-settled", assistantMessage([{ type: "text", text: "説明".repeat(900) }]), quizCall());

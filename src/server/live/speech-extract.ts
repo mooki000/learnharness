@@ -405,6 +405,20 @@ function formatAnsweredQuestionSummary(details: unknown): string {
 	return `[answered question] ${pieces.join(" — ")}${verdict}`;
 }
 
+const PluginAnswerSchema = z.object({ kind: z.literal("plugin-question"), grading: z.object({ result: z.record(z.string(), z.unknown()) }) });
+const MAX_ANSWER_CHARS = 300;
+
+/** What the learner gave on a card that is closed now, and what was found. A plugin's finding is in
+ * the plugin's own words; `next` and `id` in it are notes to the tutor. Empty when there is none. */
+export function extractAnswer(message: LhMessage | undefined): string {
+	if (message?.role !== "toolResult" || message.isError) return "";
+	if ((QUESTION_TOOLS as readonly string[]).includes(message.toolName)) return formatAnsweredQuestionSummary(message.details).replace(/^\[answered question\] /, "");
+	const plugin = PluginAnswerSchema.safeParse(message.details);
+	if (!plugin.success) return "";
+	const { next: _next, id: _id, ...found } = plugin.data.grading.result;
+	return truncateCodepoints(JSON.stringify(found), MAX_ANSWER_CHARS);
+}
+
 function extractRecentTurns(messages: readonly LhMessage[]): string | undefined {
 	const erroredToolCallIds = new Set<string>();
 	for (const message of messages) {

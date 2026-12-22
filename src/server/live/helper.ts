@@ -15,6 +15,7 @@ import { projectNativePoseMessages } from "../antigravity-pose.ts";
 import { providerKeyPresent } from "../keys.ts";
 import { refreshConnectionCatalog } from "../model-catalog.ts";
 import { effectiveSettings, stores } from "../stores.ts";
+import { extractAnswer } from "./speech-extract.ts";
 
 // Too long is cut, never refused: the learner has already heard that something is coming.
 const say = z.unknown().transform((value) => typeof value === "string" ? value.trim().slice(0, 600) : "");
@@ -63,8 +64,10 @@ export async function decide(record: ChatRecord, call: readonly LiveTranscriptEn
 	if (isSubscriptionProvider(conversation.provider)) await refreshConnectionCatalog(conversation.provider);
 	if (!providerKeyPresent(conversation.provider)) throw new Error("The tutor's model is not connected.");
 	const engine = piEngineForSpec({ ...conversation, thinkingLevel: "low" }, false);
+	const answered = extractAnswer(record.messages.at(-1));
 	const moment = [
 		`<call>\n${spoken(call)}\n</call>`,
+		answered ? `Answered on screen just now, on the card before the open one: ${answered}` : "",
 		open ? `Open on screen, not answered: ${open}` : "No question is open on screen.",
 		record.liveRequest ? `Already asked for, and coming after what is open now: ${record.liveRequest.request}` : "",
 	].filter(Boolean).join("\n\n");

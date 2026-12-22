@@ -16,7 +16,7 @@ import { liveInstructions } from "./instructions.ts";
 import { fitUpdate, GAP_MS, LIVE_NOT_CONNECTED, LiveDialogue, type LiveWireEvent } from "./openai.ts";
 import { answerOnItsWay, setOnCall } from "./presence.ts";
 import { cancelRequest, openCardOf, requestExercise, watchRequests, type RequestOutcome } from "./requests.ts";
-import { extractLiveSessionContext, extractTurnSpokenSummary, resolveSpokenInput } from "./speech-extract.ts";
+import { extractAnswer, extractLiveSessionContext, extractTurnSpokenSummary, resolveSpokenInput } from "./speech-extract.ts";
 import { LiveSignalingError, LiveTransport, type LiveCall, type LiveTransportOptions } from "./transport.ts";
 
 const DETACH_GRACE_MS = 3_500, FIRST_ATTACH_MS = 10_000, HEARTBEAT_MS = 15_000;
@@ -197,7 +197,12 @@ export function createLiveSessionManager(deps: LiveSessionDeps) {
 		const first = news[0]!;
 		const aside = first.role === "toolResult" && /"dismissed":true|"plugin-question-cancelled"/.test(JSON.stringify(first.details ?? null));
 		const did = first.role !== "toolResult" ? "" : aside ? "they set a card aside. " : "they answered on screen. ";
-		if (!settled) { report(`Lesson: ${did}${screen}`, false); return; }
+		if (!settled) {
+			// More cards are open and the tutor has not spoken yet: the answer itself is the news.
+			const answer = aside ? "" : extractAnswer(first);
+			report(`Lesson: ${answer ? `they answered on screen: ${fitUpdate(answer, 220)} ` : did}${fitUpdate(screen, 210)}`, false);
+			return;
+		}
 		const wrote = extractTurnSpokenSummary(news);
 		// The tutor's words get most of the room, but never push out what is on screen.
 		report(`Lesson: ${did}${wrote ? `The feedback and text there: ${fitUpdate(wrote, 300)} ` : ""}${fitUpdate(screen, 130)}`, true);
